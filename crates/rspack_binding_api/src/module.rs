@@ -3,6 +3,7 @@ use std::{
   any::TypeId,
   cell::{Cell, RefCell},
   ptr::NonNull,
+  rc::Rc,
   sync::{Arc, Weak},
 };
 
@@ -137,18 +138,40 @@ pub fn module_get_build_info<'env>(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
-  if let Some(r) = &*reference.build_info_ref.borrow() {
-    return r.as_object(env);
+  let cached = {
+    let borrow = reference.build_info_ref.borrow();
+    borrow
+      .as_ref()
+      .map(|cache| Ok::<_, napi::Error>((cache.napi_ref.as_object(env)?, cache.extras_version)))
+      .transpose()?
+  };
+  if let Some((mut object, cached_version)) = cached {
+    if let Some(rust_version) =
+      reference.try_with_local_ref(|module| Ok(module.build_info().extras_version))?
+      && rust_version != cached_version
+    {
+      crate::build_info::sync_extras_to_jsobject(env, &mut object, &reference)?;
+      if let Some(cache) = reference.build_info_ref.borrow_mut().as_mut() {
+        cache.extras_version = rust_version;
+      }
+    }
+    return Ok(object);
   }
+  let extras_version = reference
+    .try_with_local_ref(|module| Ok(module.build_info().extras_version))?
+    .unwrap_or(0);
   let mut build_info = BuildInfo::new(&reference).get_jsobject(env)?;
   this.set_property(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     build_info,
   )?;
   let r = WeakRef::new(raw_env, &mut build_info)?;
-  let result = r.as_object(env);
-  *reference.build_info_ref.borrow_mut() = Some(r);
-  result
+  let result = r.as_object(env)?;
+  *reference.build_info_ref.borrow_mut() = Some(BuildInfoCache {
+    napi_ref: r,
+    extras_version,
+  });
+  Ok(result)
 }
 
 #[napi(ts_args_type = "module: Module, value: BuildInfo")]
@@ -160,6 +183,9 @@ pub fn module_set_build_info(
   let mut this = module;
   let raw_env = env.raw();
   let reference = unsafe { module_bridge::retain_handle(raw_env, this.raw())? };
+  let extras_version = reference
+    .try_with_local_ref(|module| Ok(module.build_info().extras_version))?
+    .unwrap_or(0);
   let new_build_info = BuildInfo::new(&reference);
   let mut new_instance = new_build_info.get_jsobject(env)?;
 
@@ -185,7 +211,10 @@ pub fn module_set_build_info(
     env.symbol_for(symbols::MODULE_BUILD_INFO_SYMBOL)?,
     new_instance,
   )?;
-  *reference.build_info_ref.borrow_mut() = Some(WeakRef::new(raw_env, &mut new_instance)?);
+  *reference.build_info_ref.borrow_mut() = Some(BuildInfoCache {
+    napi_ref: WeakRef::new(raw_env, &mut new_instance)?,
+    extras_version,
+  });
   Ok(())
 }
 
@@ -275,13 +304,18 @@ struct ModulePointer {
   writable: bool,
 }
 
+struct BuildInfoCache {
+  napi_ref: WeakRef,
+  extras_version: u64,
+}
+
 pub struct ModuleHandle {
   pub(crate) identifier: ModuleIdentifier,
   pointer: Cell<Option<ModulePointer>>,
   pub(crate) compiler_id: CompilerId,
   pub(crate) type_id: TypeId,
   original_source_ref: RefCell<Option<OriginalSourceNapiRef>>,
-  build_info_ref: RefCell<Option<WeakRef>>,
+  build_info_ref: RefCell<Option<BuildInfoCache>>,
 }
 
 impl ModuleHandle {
@@ -391,6 +425,25 @@ impl ModuleHandle {
     f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     self.with_ref(|_, module| f(module))
+  }
+
+  pub(crate) fn try_with_local_ref<R>(
+    &self,
+    f: impl FnOnce(&dyn rspack_core::Module) -> napi::Result<R>,
+  ) -> napi::Result<Option<R>> {
+    Self::with_compiler_compilation(self.compiler_id, |compilation| {
+      if let Some(module) = compilation.module_by_identifier(&self.identifier) {
+        self.pointer.set(None);
+        f(module.as_ref()).map(Some)
+      } else if let Some(pointer) = self.pointer.get() {
+        // SAFETY: The caller keeps the module alive until the JS invocation has finished.
+        f(unsafe { pointer.ptr.as_ref() }).map(Some)
+      } else {
+        Ok(None)
+      }
+    })
+    .transpose()
+    .map(Option::flatten)
   }
 
   pub(crate) fn with_mut<R>(

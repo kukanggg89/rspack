@@ -266,6 +266,9 @@ fn validate_loader_chain_plan<Context: Send>(
           let kind = child
             .execution_kind()
             .expect("cache children must be execution chains");
+          if kind == LoaderExecutionKind::Native {
+            assert_eq!(child_range.len(), 1);
+          }
           assert!(
             loaders[child_range]
               .iter()

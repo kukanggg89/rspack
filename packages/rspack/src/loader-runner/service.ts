@@ -1,510 +1,737 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import type { MessagePort } from 'node:worker_threads';
+import {
+  formatDiagnostic,
+  isLoaderWorkerAlive,
+  registerCompilerThread,
+  registerLoaderWorker,
+  registerSharedLoaderPool,
+  stopLoaderWorker,
+  useSharedLoaderPool,
+  type CompilationId,
+  type CompilerId,
+} from '@rspack/binding';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
-import { extractLoaderName } from './utils';
+import { pickCustomBuildInfoFields } from '../BuildInfo';
+import { type Compilation, getCompilationById } from '../Compilation';
+import { type Compiler, getCompilerById } from '../Compiler';
+import type { Diagnostic } from '../config/adapterRuleUse';
+import { LOG_SYMBOL } from '../logging/Logger';
+import {
+  BRIDGE_CONNECT_KEY,
+  checkCloneableProps,
+  isWorkerRequestMessage,
+  isWorkerRequestSyncMessage,
+  RequestType,
+  readAdditionalData,
+  SHARED_POOL_MESSAGE_KEY,
+  serializeCompilerLoaderOptionsForParallel,
+  serializeError,
+  type WorkerLogEntry,
+  type WorkerMessage,
+  type WorkerResponseErrorMessage,
+  type WorkerResponseMessage,
+  serializeLoaderOptionsForParallel,
+  writeMainAdditionalData,
+} from './protocol';
+
+export {
+  readAdditionalData,
+  serializeCompilerLoaderOptionsForParallel,
+  serializeLoaderOptionsForParallel,
+  writeMainAdditionalData,
+};
 
 const require = createRequire(import.meta.url);
 
-let pool: Promise<Tinypool> | undefined;
-const ensureLoaderWorkerPool = async (workerOptions?: {
-  maxWorkers?: number;
-}) => {
-  if (pool) {
-    return pool;
-  }
-  return (pool = import('tinypool').then(({ Tinypool }) => {
-    const cpus = require('node:os').cpus().length;
-    const availableThreads = Math.max(cpus - 1, 1);
-    const maxWorkers = workerOptions?.maxWorkers
-      ? Math.max(workerOptions.maxWorkers, 1)
-      : undefined;
-    const maxWorkersFromEnv = parseInt(
-      process.env.RSPACK_LOADER_WORKER_THREADS || '',
-      10,
-    );
-
-    const pool = new Tinypool({
-      filename: path.resolve(import.meta.dirname, 'worker.js'),
-      useAtomics: false,
-
-      maxThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      minThreads: maxWorkers || maxWorkersFromEnv || availableThreads,
-      concurrentTasksPerWorker: 1,
-    });
-
-    return pool;
-  }));
-};
-
-type RunOptions = Parameters<Tinypool['run']>[1];
-
-export interface WorkerResponseMessage {
-  type: 'response';
-  id: number;
-
-  data: any;
+export function getCompilerThreadId(): number {
+  if (IS_BROWSER || process.env.WASM) return 0;
+  const { threadId } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  return threadId;
 }
 
-export interface WorkerResponseErrorMessage {
-  type: 'response-error';
-  id: number;
+const owner = getCompilerThreadId();
+const parallelCompilers = new WeakSet<Compiler>();
+const unserializableCompilerLoaderWarnings = new WeakMap<
+  Compiler,
+  { keys: string[]; error?: string }
+>();
+const workerPorts = new Map<number, MessagePort>();
 
-  error: WorkerError;
-}
-
-interface WorkerDoneMessage {
-  type: 'done';
-  data: WorkerArgs;
-}
-
-interface WorkerDoneErrorMessage {
-  type: 'done-error';
-  error: WorkerError;
-}
-
-export interface WorkerRequestMessage {
-  type: 'request';
-  id: number;
-
-  requestType: RequestType;
-  data: WorkerArgs;
-}
-
-export interface WorkerNotificationMessage {
-  type: 'notification';
-  requestType:
-    | RequestType.AddDependency
-    | RequestType.AddContextDependency
-    | RequestType.AddMissingDependency
-    | RequestType.AddBuildDependency
-    | RequestType.ClearDependencies
-    | RequestType.GetLogger
-    | RequestType.EmitWarning
-    | RequestType.EmitError
-    | RequestType.UpdateLoaderObjects
-    | RequestType.UpdateBuildInfo;
-  data: WorkerArgs;
-}
-
-interface WorkerNotificationErrorMessage {
-  type: 'notification-error';
-  error: WorkerError;
-}
-
-export interface WorkerRequestSyncMessage {
-  type: 'request-sync';
-  id: number;
-
-  requestType: RequestSyncType;
-  data: WorkerArgs;
-  sharedBuffer: SharedArrayBuffer;
-  responsePort?: MessagePort;
-}
-export type WorkerMessage =
-  | WorkerResponseMessage
-  | WorkerDoneMessage
-  | WorkerRequestMessage
-  | WorkerNotificationMessage
-  | WorkerNotificationErrorMessage
-  | WorkerResponseErrorMessage
-  | WorkerDoneErrorMessage
-  | WorkerRequestSyncMessage;
-
-export function isWorkerResponseMessage(
-  message: WorkerMessage,
-): message is WorkerResponseMessage {
-  return message.type === 'response';
-}
-
-function isWorkerDoneMessage(
-  message: WorkerMessage,
-): message is WorkerDoneMessage {
-  return message.type === 'done';
-}
-
-function isWorkerDoneErrorMessage(
-  message: WorkerMessage,
-): message is WorkerDoneErrorMessage {
-  return message.type === 'done-error';
-}
-
-function isWorkerRequestMessage(
-  message: WorkerMessage,
-): message is WorkerRequestMessage {
-  return message.type === 'request';
-}
-
-function isWorkerRequestSyncMessage(
-  message: WorkerMessage,
-): message is WorkerRequestSyncMessage {
-  return message.type === 'request-sync';
-}
-
-export function isWorkerResponseErrorMessage(
-  message: WorkerMessage,
-): message is WorkerResponseErrorMessage {
-  return message.type === 'response-error';
-}
-
-export enum RequestType {
-  AddDependency = 'AddDependency',
-  AddContextDependency = 'AddContextDependency',
-  AddMissingDependency = 'AddMissingDependency',
-  AddBuildDependency = 'AddBuildDependency',
-  GetDependencies = 'GetDependencies',
-  GetContextDependencies = 'GetContextDependencies',
-  GetMissingDependencies = 'GetMissingDependencies',
-  ClearDependencies = 'ClearDependencies',
-  Resolve = 'Resolve',
-  GetResolve = 'GetResolve',
-  GetLogger = 'GetLogger',
-  EmitError = 'EmitError',
-  EmitWarning = 'EmitWarning',
-  EmitFile = 'EmitFile',
-  EmitDiagnostic = 'EmitDiagnostic',
-  SetCacheable = 'SetCacheable',
-  ImportModule = 'ImportModule',
-  UpdateLoaderObjects = 'UpdateLoaderObjects',
-  UpdateBuildInfo = 'UpdateBuildInfo',
-  CompilationGetPath = 'CompilationGetPath',
-  CompilationGetPathWithInfo = 'CompilationGetPathWithInfo',
-  CompilationGetAssetPath = 'CompilationGetAssetPath',
-  CompilationGetAssetPathWithInfo = 'CompilationGetAssetPathWithInfo',
-}
-
-export enum RequestSyncType {
-  WaitForPendingRequest = 'WaitForPendingRequest',
-}
-
-export type HandleIncomingRequest = (
-  requestType: RequestType,
-  ...args: any[]
-) => any;
-
-// content, sourceMap, additionalData
-type WorkerArgs = any[];
-
-type SerializedAggregateErrorMember =
+type WorkerOptions = { maxWorkers?: number };
+type SharedPoolMessage =
   | {
-      __internal__type: 'error';
-      value: WorkerError;
+      [SHARED_POOL_MESSAGE_KEY]: true;
+      type: 'ensure';
+      options?: WorkerOptions;
+      subscribe: boolean;
     }
   | {
-      __internal__type: 'value';
-      value: unknown;
+      [SHARED_POOL_MESSAGE_KEY]: true;
+      type: 'start';
+      options?: WorkerOptions;
+      replyPort: MessagePort;
     };
-
-export type WorkerError = Error & {
-  __internal__isAggregateError?: boolean;
-  errors?: unknown;
+type BridgeConnectMessage = {
+  [BRIDGE_CONNECT_KEY]: true;
+  workerThreadId: number;
+  port: MessagePort;
 };
 
-function serializeAggregateErrorMember(
-  value: unknown,
-): SerializedAggregateErrorMember {
-  return value instanceof Error
-    ? {
-        __internal__type: 'error',
-        value: serializeErrorWithoutCloneCheck(value),
+let pool: Tinypool | undefined;
+let initialization: Promise<void> | undefined;
+let compiling = false;
+let workerPoolFailed = false;
+let pendingInitializations = 0;
+let nextSubscriptionRequest = 1;
+let compilerBridgeHostInitialized = false;
+let usingSharedPool: boolean | undefined;
+let sharedWorkerOptions: WorkerOptions | undefined;
+
+const loaderWorkers = new Map<number, { subscribe(): Promise<void> }>();
+
+function requireCompiler(compilerId: CompilerId): Compiler {
+  const compiler = getCompilerById(compilerId);
+  if (!compiler) {
+    throw new Error(`Compiler ${compilerId} is no longer available`);
+  }
+  return compiler;
+}
+
+function requireCompilation(compilationId: CompilationId): Compilation {
+  const compilation = getCompilationById(compilationId);
+  if (!compilation) {
+    throw new Error(`Compilation ${compilationId} is no longer available`);
+  }
+  return compilation;
+}
+
+function attachWorkerRequestPort(
+  port: MessagePort,
+  workerThreadId: number,
+): void {
+  const previous = workerPorts.get(workerThreadId);
+  if (previous && previous !== port) {
+    previous.close();
+  }
+  workerPorts.set(workerThreadId, port);
+
+  let mainSyncPort: MessagePort | undefined;
+
+  port.once('close', () => {
+    if (workerPorts.get(workerThreadId) === port) {
+      workerPorts.delete(workerThreadId);
+    }
+    mainSyncPort?.close();
+    mainSyncPort = undefined;
+  });
+
+  function handleAsyncRequest(
+    requestType: RequestType,
+    compilerId: CompilerId,
+    compilationId: CompilationId,
+    args: any[],
+  ): Promise<unknown> | unknown {
+    switch (requestType) {
+      case RequestType.EmitDiagnostic: {
+        const [diagnostic, moduleIdentifier] = args as [Diagnostic, string];
+        const compilation = requireCompilation(compilationId);
+        const formatted = Object.assign({}, diagnostic, {
+          message:
+            diagnostic.severity === 'warning'
+              ? `ModuleWarning: ${diagnostic.message}`
+              : `ModuleError: ${diagnostic.message}`,
+          moduleIdentifier,
+        });
+        compilation.__internal__pushDiagnostic(formatDiagnostic(formatted));
+        return undefined;
       }
-    : {
-        __internal__type: 'value',
-        value,
-      };
-}
-
-function serializeErrorWithoutCloneCheck(error: unknown): WorkerError {
-  if (
-    error instanceof Error ||
-    (error && typeof error === 'object' && 'message' in error)
-  ) {
-    // Consider object with message property as an error
-    const serializedError = {
-      ...error,
-      name: (error as Error).name,
-      stack: (error as Error).stack,
-      message: (error as Error).message,
-    } as WorkerError;
-    if (error instanceof AggregateError) {
-      serializedError.__internal__isAggregateError = true;
-      serializedError.errors = error.errors.map(serializeAggregateErrorMember);
-    } else {
-      delete serializedError.__internal__isAggregateError;
+      case RequestType.TakeModuleExecutionResult: {
+        const [id, isError] = args as [number, boolean];
+        const value =
+          requireCompiler(compilerId).__internal__takeModuleExecutionResult(id);
+        if (isError) {
+          return value != null ? { error: serializeError(value) } : undefined;
+        }
+        return value;
+      }
+      case RequestType.FlushLogs: {
+        const [logs] = args as [WorkerLogEntry[]];
+        const compilation = requireCompilation(compilationId);
+        let lastName: string | undefined;
+        let lastLogger: ReturnType<Compilation['getLogger']> | undefined;
+        for (const { name, type, args: logArgs } of logs) {
+          if (name !== lastName) {
+            lastName = name;
+            lastLogger = compilation.getLogger(name);
+          }
+          lastLogger![LOG_SYMBOL](type, logArgs);
+        }
+        return undefined;
+      }
+      default:
+        throw new Error(`Unknown async request type: ${requestType}`);
     }
-    return serializedError;
   }
 
-  if (typeof error === 'string') {
-    return {
-      name: 'Error',
-      message: error,
-    };
-  }
-
-  throw new Error(
-    'Failed to serialize error, only string, Error instances and objects with a message property are supported',
-  );
-}
-
-export function serializeError(error: unknown): WorkerError {
-  try {
-    const serializedError = serializeErrorWithoutCloneCheck(error);
-    structuredClone(serializedError);
-    return serializedError;
-  } catch (serializationError) {
-    const reason =
-      serializationError instanceof Error
-        ? serializationError.message
-        : 'unknown reason';
-    return serializeErrorWithoutCloneCheck(
-      new Error(`Failed to serialize error: ${reason}`),
-    );
-  }
-}
-
-function deserializeAggregateErrorMember(
-  member: SerializedAggregateErrorMember,
-): unknown {
-  return member.__internal__type === 'error'
-    ? deserializeError(member.value)
-    : member.value;
-}
-
-export function deserializeError(error: WorkerError): WorkerError {
-  const { __internal__isAggregateError, errors, ...properties } = error;
-  const shouldDeserializeAsAggregate =
-    __internal__isAggregateError === true && Array.isArray(errors);
-  const deserializedError = (
-    shouldDeserializeAsAggregate
-      ? new AggregateError(
-          errors.map(deserializeAggregateErrorMember),
-          error.message,
-        )
-      : new Error(error.message)
-  ) as WorkerError;
-  Object.assign(deserializedError, properties);
-  if (!shouldDeserializeAsAggregate && errors !== undefined) {
-    deserializedError.errors = errors;
-  }
-  return deserializedError;
-}
-
-const UNCLONEABLE_PATH_DEPTH = 6;
-
-function findUncloneablePath(
-  value: unknown,
-  path: string,
-  depth: number,
-): { path: string; reason: string } | undefined {
-  try {
-    structuredClone(value);
-    return undefined;
-  } catch (e: any) {
-    if (depth > 0 && typeof value === 'object' && value !== null) {
-      for (const key of Object.keys(value)) {
-        const deeper = findUncloneablePath(
-          (value as Record<string, unknown>)[key],
-          `${path}.${key}`,
-          depth - 1,
+  function handleSyncRequest(
+    requestType: RequestType,
+    compilationId: CompilationId,
+    args: any[],
+  ): unknown {
+    switch (requestType) {
+      case RequestType.CompilationGetHash: {
+        return requireCompilation(compilationId).hash;
+      }
+      case RequestType.CompilationGetPath: {
+        const [filename, data] = args;
+        return requireCompilation(compilationId).getPath(filename, data);
+      }
+      case RequestType.CompilationGetPathWithInfo: {
+        const [filename, data, initialInfo] = args;
+        return requireCompilation(compilationId).getPathWithInfo(
+          initialInfo
+            ? (_pathData, info) => {
+                Object.assign(info!, initialInfo);
+                return filename;
+              }
+            : filename,
+          data,
         );
-        if (deeper) {
-          return deeper;
-        }
       }
-    }
-    return { path, reason: e.message };
-  }
-}
-
-const readablePath = (path: string) =>
-  path
-    .replace(/^loaderContext\._module\.buildInfo/, 'module.buildInfo')
-    .replace(/^loaderContext\.loaders\.\d+\.options/, 'options')
-    .replace(/^loaderContext\.?/, '');
-
-function checkCloneableProps(task: any, loaderRequest: string) {
-  const found = [];
-
-  for (const key of Object.keys(task)) {
-    const uncloneable = findUncloneablePath(
-      task[key],
-      key,
-      UNCLONEABLE_PATH_DEPTH,
-    );
-    if (uncloneable) {
-      found.push(uncloneable);
+      case RequestType.CompilationGetAssetPath: {
+        const [filename, data] = args;
+        return requireCompilation(compilationId).getAssetPath(filename, data);
+      }
+      case RequestType.CompilationGetAssetPathWithInfo: {
+        const [filename, data, initialInfo] = args;
+        return requireCompilation(compilationId).getAssetPathWithInfo(
+          initialInfo
+            ? (_pathData, info) => {
+                Object.assign(info!, initialInfo);
+                return filename;
+              }
+            : filename,
+          data,
+        );
+      }
+      default:
+        throw new Error(`Unknown sync request type: ${requestType}`);
     }
   }
 
-  if (found.length > 0) {
-    const loaderName = extractLoaderName(loaderRequest);
-    const details = found
-      .map((item) => `  ${readablePath(item.path)}: ${item.reason}`)
-      .join('\n');
-
-    throw new Error(
-      `${loaderName} cannot run with \`parallel: true\`. A parallel loader runs in a worker thread and receives its loader context through a structured clone, so the loader options and the custom \`module.buildInfo\` fields the module already carries all have to be cloneable:\n${details}\nEither remove \`parallel\` from this loader, or keep the value above out of the loader options and \`module.buildInfo\`.`,
-    );
-  }
-}
-
-export const run = async (
-  loaderRequest: string,
-  task: any,
-  options: RunOptions & {
-    handleIncomingRequest: HandleIncomingRequest;
-  },
-  workerOptions?: { maxWorkers?: number },
-) =>
-  ensureLoaderWorkerPool(workerOptions).then((pool) => {
-    const { port1: mainPort, port2: workerPort } = new MessageChannel();
-    let mainSyncPort: MessagePort | undefined;
-    return new Promise<WorkerArgs>((resolve, reject) => {
-      const handleError = (error: any) => {
-        mainPort.close();
-        mainSyncPort?.close();
-        reject(error);
-      };
-      let pendingRequests: Map<number, Promise<any>> | undefined;
-      // Keep settled results available for a later synchronous read by ID.
-      let activeRequests = 0;
-
-      function finishTask(message: WorkerDoneMessage | WorkerDoneErrorMessage) {
-        mainPort.close();
-        mainSyncPort?.close();
-        if (message.type === 'done') {
-          resolve(message.data);
-        } else {
-          reject(deserializeError(message.error));
-        }
-      }
-
-      mainPort.on('message', (message: WorkerMessage) => {
-        if (isWorkerDoneMessage(message) || isWorkerDoneErrorMessage(message)) {
-          if (pendingRequests && activeRequests > 0) {
-            Promise.allSettled(pendingRequests.values()).then(() =>
-              finishTask(message),
-            );
-          } else {
-            finishTask(message);
-          }
-        } else if (message.type === 'notification') {
-          // Process notifications before the next request or task completion.
-          try {
-            options.handleIncomingRequest(message.requestType, ...message.data);
-          } catch (error) {
-            mainPort.postMessage({
-              type: 'notification-error',
-              error: serializeError(error),
-            } satisfies WorkerNotificationErrorMessage);
-          }
-        } else if (isWorkerRequestMessage(message)) {
-          activeRequests++;
-          (pendingRequests ??= new Map()).set(
-            message.id,
-            Promise.resolve()
-              .then(() =>
-                options.handleIncomingRequest(
-                  message.requestType,
-                  ...message.data,
-                ),
-              )
-              .then((result) => {
-                mainPort.postMessage({
-                  type: 'response',
-                  id: message.id,
-                  data: result,
-                } satisfies WorkerResponseMessage);
-                activeRequests--;
-                return result;
-              })
-              .catch((error) => {
-                activeRequests--;
-                mainPort.postMessage({
+  port.on('message', (message: WorkerMessage) => {
+    if (isWorkerRequestMessage(message)) {
+      Promise.resolve()
+        .then(() =>
+          handleAsyncRequest(
+            message.requestType,
+            message.compilerId,
+            message.compilationId,
+            message.data,
+          ),
+        )
+        .then(
+          (result) => {
+            try {
+              port.postMessage({
+                type: 'response',
+                id: message.id,
+                data: result,
+              } satisfies WorkerResponseMessage);
+            } catch (postError) {
+              try {
+                port.postMessage({
                   type: 'response-error',
                   id: message.id,
-                  error: serializeError(error),
+                  error: serializeError(postError),
                 } satisfies WorkerResponseErrorMessage);
-              }),
-          );
-        } else if (isWorkerRequestSyncMessage(message)) {
-          void handleSyncRequest(message);
-        }
-      });
-      mainPort.on('messageerror', handleError);
-
-      async function handleSyncRequest(message: WorkerRequestSyncMessage) {
-        // Sync requests use the regular port to preserve ordering. The first
-        // request also transfers the port used for all sync replies to this task.
-        const responsePort = (mainSyncPort ??= message.responsePort!);
-        const { sharedBuffer } = message;
-        const sharedBufferView = new Int32Array(sharedBuffer);
-
-        let result: any;
-        try {
-          switch (message.requestType) {
-            case RequestSyncType.WaitForPendingRequest: {
-              const id = message.data[0];
-              const pendingRequest = pendingRequests?.get(id);
-              if (!pendingRequest) {
-                throw new Error(`Unknown pending request: ${id}`);
-              }
-              result = await pendingRequest;
-              break;
+              } catch {}
             }
-            default:
-              throw new Error(`Unknown request type: ${message.requestType}`);
-          }
+          },
+          (error) => {
+            try {
+              port.postMessage({
+                type: 'response-error',
+                id: message.id,
+                error: serializeError(error),
+              } satisfies WorkerResponseErrorMessage);
+            } catch {}
+          },
+        );
+      return;
+    }
 
-          responsePort.postMessage({
-            type: 'response',
-            id: message.id,
-            data: result,
-          } satisfies WorkerResponseMessage);
-        } catch (e: unknown) {
+    if (isWorkerRequestSyncMessage(message)) {
+      if (message.responsePort) {
+        mainSyncPort?.close();
+        mainSyncPort = message.responsePort;
+        mainSyncPort.unref();
+      }
+      const responsePort = mainSyncPort!;
+      const sharedBufferView = new Int32Array(message.sharedBuffer);
+      try {
+        const result = handleSyncRequest(
+          message.requestType,
+          message.compilationId,
+          message.data,
+        );
+        responsePort.postMessage({
+          type: 'response',
+          id: message.id,
+          data: result,
+        } satisfies WorkerResponseMessage);
+      } catch (error) {
+        try {
           responsePort.postMessage({
             type: 'response-error',
             id: message.id,
-            error: serializeError(e),
+            error: serializeError(error),
           } satisfies WorkerResponseErrorMessage);
-        }
-
-        // If `Atomics.wait` on the worker side is called after this
-        // `Atomics.add` call, `Atomics.wait` will return immediately
-        // without putting the worker to sleep.
+        } catch {}
+      } finally {
         Atomics.add(sharedBufferView, 0, 1);
-
-        // Otherwise, if `Atomics.wait` is called before this `Atomics.add` call,
-        // we use `Atomics.notify` to wake up the worker instead.
         Atomics.notify(sharedBufferView, 0, Number.POSITIVE_INFINITY);
       }
+    }
+  });
+  // Register after `on('message')` because attaching a message listener refs the port.
+  port.unref();
+}
 
-      pool
-        .run(
-          {
-            ...task,
-            // Internal worker data. Tinypool does not support passing `transferList` to
-            // `new Worker(..)`
-            workerData: { workerPort },
-          },
-          {
-            ...options,
-            transferList: [...(options?.transferList || []), workerPort],
-          },
-        )
-        .catch((error) => {
-          // Only inspect the task when sending it fails. Checking every task
-          // eagerly would clone its content and source map an extra time.
-          if (error?.name === 'DataCloneError') {
-            try {
-              checkCloneableProps(task, loaderRequest);
-            } catch (cloneError) {
-              handleError(cloneError);
-              return;
+function initializeLoaderWorker(workerPool: Tinypool) {
+  const { MessageChannel } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  const { port1, port2 } = new MessageChannel();
+  const { port1: control, port2: workerControl } = new MessageChannel();
+  let resolveReady: () => void;
+  let rejectReady: (error: Error) => void;
+  let reused = false;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const pending = new Map<
+    number,
+    { resolve(): void; reject(error: Error): void }
+  >();
+  let failure: Error | undefined;
+  control.on(
+    'message',
+    (message: { threadId?: number; id?: number; error?: string }) => {
+      if (message.threadId !== undefined) {
+        const id = message.threadId;
+        reused = loaderWorkers.has(id);
+        if (reused) {
+          port1.close();
+        } else {
+          const worker = workerPool.threads.find(
+            (item) => item.threadId === id,
+          )!;
+          registerLoaderWorker(id);
+          attachWorkerRequestPort(port1, id);
+          loaderWorkers.set(id, {
+            async subscribe() {
+              if (failure) throw failure;
+              const requestId = nextSubscriptionRequest++;
+              await new Promise<void>((resolve, reject) => {
+                pending.set(requestId, { resolve, reject });
+                control.postMessage({ type: 'subscribe', id: requestId });
+              });
+            },
+          });
+          worker.once('exit', (code) => {
+            failure = new Error(`Loader worker exited (${code})`);
+            for (const request of pending.values()) request.reject(failure);
+            pending.clear();
+            loaderWorkers.delete(id);
+            // Tinypool replaces the thread. Reserve a receiver until its startup
+            // handshake completes, before retiring the dead worker's native state.
+            if (!workerPoolFailed) {
+              // process.exit() does not emit Node's error event. Notify Tinypool
+              // if it has not already removed this thread after an error.
+              if (workerPool.threads.includes(worker)) {
+                worker.emit('error', failure);
+              }
+              queueWorkerInitialization();
             }
-          }
-          handleError(error);
-        });
+            stopLoaderWorker(id);
+            workerPorts.get(id)?.close();
+            workerPorts.delete(id);
+            control.close();
+          });
+        }
+        resolveReady();
+        return;
+      }
+      const request = pending.get(message.id!);
+      if (!request) return;
+      pending.delete(message.id!);
+      if (message.error) request.reject(new Error(message.error));
+      else request.resolve();
+    },
+  );
+  const completed = workerPool
+    .run(
+      { port: port2, control: workerControl, parentThreadId: owner },
+      { transferList: [port2, workerControl] },
+    )
+    .catch((error: Error) => {
+      rejectReady(error);
+      throw error;
+    })
+    .finally(() => {
+      if (reused) control.close();
+      else control.unref();
+    });
+  void completed.catch(() => {});
+  return {
+    ready,
+    completed,
+    release() {
+      control.postMessage({ type: 'initialized' });
+    },
+    close() {
+      control.close();
+      port1.close();
+    },
+  };
+}
+
+async function initializeLoaderWorkers(): Promise<void> {
+  const workers = Array.from({ length: pool!.options.minThreads }, () =>
+    initializeLoaderWorker(pool!),
+  );
+  try {
+    // Hold every startup task until all threads have checked in. Otherwise
+    // Tinypool could initialize the same idle thread more than once.
+    await Promise.all(workers.map((worker) => worker.ready));
+    for (const worker of workers) worker.release();
+    await Promise.all(workers.map((worker) => worker.completed));
+  } catch (error) {
+    for (const worker of workers) worker.close();
+    throw error;
+  }
+}
+
+function queueWorkerInitialization(): void {
+  registerLoaderWorker(0);
+  pendingInitializations++;
+  initialization = Promise.resolve(initialization)
+    .then(async () => {
+      await initializeLoaderWorkers();
+      if (compiling) await subscribeLoaderWorkers();
+    })
+    .catch(async (error) => {
+      workerPoolFailed = true;
+      await pool?.destroy();
+      throw error;
+    })
+    .finally(() => {
+      if (--pendingInitializations === 0) stopLoaderWorker(0);
+    });
+  void initialization.catch(() => {});
+}
+
+async function subscribeLoaderWorkers(): Promise<void> {
+  await Promise.all(
+    [...loaderWorkers.values()].map((worker) => worker.subscribe()),
+  );
+}
+
+async function startNativeLoaderWorkersLocal(): Promise<void> {
+  compiling = true;
+  await initialization;
+  await subscribeLoaderWorkers();
+}
+
+function getWorkerExecArgv(): string[] | undefined {
+  if (
+    !process.execArgv.some((arg) => {
+      const flag = arg.split('=', 1)[0];
+      return (
+        flag === '--input-type' ||
+        flag === '--eval' ||
+        flag === '-e' ||
+        flag === '--print' ||
+        flag === '-p'
+      );
+    })
+  ) {
+    return undefined;
+  }
+  return process.execArgv.filter((arg, index, argv) => {
+    const flag = arg.split('=', 1)[0];
+    const prev = argv[index - 1];
+    if (
+      flag === '--conditions' ||
+      flag === '-C' ||
+      flag === '--import' ||
+      flag === '--loader' ||
+      flag === '--experimental-loader' ||
+      flag === '--require' ||
+      flag === '-r' ||
+      flag === '--no-warnings'
+    ) {
+      return true;
+    }
+    return (
+      prev === '--conditions' ||
+      prev === '-C' ||
+      prev === '--import' ||
+      prev === '--loader' ||
+      prev === '--experimental-loader' ||
+      prev === '--require' ||
+      prev === '-r'
+    );
+  });
+}
+
+function ensureNativeLoaderWorkersLocal(options?: WorkerOptions): void {
+  if (initialization) return;
+  registerCompilerThread(owner);
+  initialization = import('tinypool').then(({ Tinypool }) => {
+    const configured =
+      options?.maxWorkers ?? Number(process.env.RSPACK_LOADER_WORKER_THREADS);
+    const count =
+      Number.isFinite(configured) && configured > 0
+        ? Math.max(1, Math.floor(configured))
+        : Math.max(1, require('node:os').cpus().length - 1);
+    pool = new Tinypool({
+      filename: path.resolve(import.meta.dirname, 'worker.js'),
+      minThreads: count,
+      maxThreads: count,
+      concurrentTasksPerWorker: 1,
+      useAtomics: false,
+      execArgv: getWorkerExecArgv(),
+    });
+    // Idle-thread failures are reported here; exit performs native cleanup and
+    // starts a handshake for the replacement thread managed by Tinypool.
+    pool.on('error', () => {});
+  });
+  queueWorkerInitialization();
+}
+
+function supportsCrossThreadMessaging(): boolean {
+  if (IS_BROWSER || process.env.WASM) return false;
+  const workerThreads =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  return typeof workerThreads.postMessageToThread === 'function';
+}
+
+function initMainLoaderPoolHost(): void {
+  if (IS_BROWSER || process.env.WASM) return;
+  const workerThreads =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  if (
+    !workerThreads.isMainThread ||
+    typeof workerThreads.postMessageToThread !== 'function'
+  ) {
+    return;
+  }
+  const hadFallback = registerSharedLoaderPool();
+  if (hadFallback) {
+    console.warn(
+      '[Rspack] @rspack/core was loaded on the main thread after a worker thread already initialized a local parallel loader pool. Load @rspack/core on the main thread before starting worker threads to share a single loader worker pool and avoid duplicate thread pool overhead.',
+    );
+  }
+  process.on('workerMessage', (value: unknown) => {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !(SHARED_POOL_MESSAGE_KEY in value)
+    ) {
+      return;
+    }
+    const message = value as SharedPoolMessage;
+    if (message.type === 'ensure') {
+      ensureNativeLoaderWorkersLocal(message.options);
+      if (message.subscribe) {
+        void startNativeLoaderWorkersLocal().catch(() => {});
+      }
+      return;
+    }
+    if (message.type === 'start') {
+      void (async () => {
+        try {
+          ensureNativeLoaderWorkersLocal(message.options);
+          await startNativeLoaderWorkersLocal();
+          message.replyPort.postMessage({ ok: true });
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error(String(error));
+          message.replyPort.postMessage({ error: err.message });
+        } finally {
+          message.replyPort.close();
+        }
+      })();
+    }
+  });
+}
+initMainLoaderPoolHost();
+
+function ensureCompilerBridgeHost(): void {
+  if (compilerBridgeHostInitialized) return;
+  compilerBridgeHostInitialized = true;
+  registerCompilerThread(owner);
+  process.on('workerMessage', (value: unknown) => {
+    if (!value || typeof value !== 'object' || !(BRIDGE_CONNECT_KEY in value)) {
+      return;
+    }
+    const { workerThreadId, port } = value as BridgeConnectMessage;
+    if (!isLoaderWorkerAlive(workerThreadId)) {
+      port.close();
+      return;
+    }
+    attachWorkerRequestPort(port, workerThreadId);
+  });
+}
+
+function isUsingSharedPool(): boolean {
+  if (usingSharedPool !== undefined) return usingSharedPool;
+  if (!supportsCrossThreadMessaging()) {
+    usingSharedPool = useSharedLoaderPool(true);
+    return false;
+  }
+  const { isMainThread } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  usingSharedPool = useSharedLoaderPool(isMainThread);
+  return usingSharedPool;
+}
+
+async function startSharedNativeLoaderWorkers(): Promise<void> {
+  ensureCompilerBridgeHost();
+  const { MessageChannel, postMessageToThread } =
+    require('node:worker_threads') as typeof import('node:worker_threads');
+  const { port1, port2 } = new MessageChannel();
+  const resultPromise = new Promise<void>((resolve, reject) => {
+    port1.once('message', (response: { ok?: boolean; error?: string }) => {
+      if (response?.error) reject(new Error(response.error));
+      else resolve();
+    });
+    port1.once('close', () => {
+      reject(new Error('Main thread loader pool handshake closed'));
     });
   });
+  void resultPromise.catch(() => {});
+  try {
+    await postMessageToThread(
+      0,
+      {
+        [SHARED_POOL_MESSAGE_KEY]: true,
+        type: 'start',
+        options: sharedWorkerOptions,
+        replyPort: port2,
+      },
+      [port2],
+    );
+    await resultPromise;
+  } finally {
+    port1.close();
+  }
+}
+
+async function startNativeLoaderWorkers(): Promise<void> {
+  compiling = true;
+  if (isUsingSharedPool()) {
+    await startSharedNativeLoaderWorkers();
+    return;
+  }
+  await startNativeLoaderWorkersLocal();
+}
+
+function ensureNativeLoaderWorkers(options?: WorkerOptions): void {
+  if (isUsingSharedPool()) {
+    ensureCompilerBridgeHost();
+    if (!sharedWorkerOptions && options) sharedWorkerOptions = options;
+    const { postMessageToThread } =
+      require('node:worker_threads') as typeof import('node:worker_threads');
+    void postMessageToThread(0, {
+      [SHARED_POOL_MESSAGE_KEY]: true,
+      type: 'ensure',
+      options: sharedWorkerOptions ?? options,
+      subscribe: compiling,
+    }).catch(() => {});
+    return;
+  }
+  ensureNativeLoaderWorkersLocal(options);
+}
+
+function warnUnserializableCompilerLoaderOptions(
+  compiler: Compiler,
+  keys: string[],
+  error?: string,
+): void {
+  const fields = keys.map((key) => `\`options.loader.${key}\``).join(', ');
+  const detail = error ? `\n${error}` : '';
+  compiler
+    .getInfrastructureLogger('rspack.JsLoaderRspackPlugin')
+    .warn(
+      `Some fields in \`options.loader\` (${fields}) are not structured-cloneable and will be omitted in parallel loader workers.${detail}`,
+    );
+}
+
+export function hasParallelLoaders(compiler: Compiler): boolean {
+  return parallelCompilers.has(compiler);
+}
+
+export function warnUnserializableBuildInfo(
+  compiler: Compiler,
+  buildInfo: Record<string, unknown>,
+  loaderRequest?: string,
+): void {
+  if (IS_BROWSER || process.env.WASM) return;
+  const custom = pickCustomBuildInfoFields(buildInfo);
+  if (Object.keys(custom).length === 0) return;
+  try {
+    checkCloneableProps({ 'module.buildInfo': custom }, loaderRequest ?? '');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    compiler
+      .getInfrastructureLogger('rspack.LoaderRunner')
+      .warn(
+        `Some custom \`module.buildInfo\` fields are not structured-cloneable and will be omitted in parallel loader workers.\n${message}`,
+      );
+  }
+}
+
+export function reportUnserializableCompilerLoaderOptions(
+  compiler: Compiler,
+  keys: string[],
+  error?: string,
+): void {
+  if (IS_BROWSER || process.env.WASM || keys.length === 0) return;
+  if (parallelCompilers.has(compiler)) {
+    warnUnserializableCompilerLoaderOptions(compiler, keys, error);
+    return;
+  }
+  unserializableCompilerLoaderWarnings.set(compiler, { keys, error });
+}
+
+export function registerParallelLoader(
+  compiler: Compiler,
+  workerOptions?: WorkerOptions,
+): void {
+  if (IS_BROWSER || process.env.WASM) return;
+  ensureNativeLoaderWorkers(workerOptions);
+  if (!parallelCompilers.has(compiler)) {
+    parallelCompilers.add(compiler);
+    const pendingWarning = unserializableCompilerLoaderWarnings.get(compiler);
+    if (pendingWarning) {
+      unserializableCompilerLoaderWarnings.delete(compiler);
+      warnUnserializableCompilerLoaderOptions(
+        compiler,
+        pendingWarning.keys,
+        pendingWarning.error,
+      );
+    }
+    compiler.hooks.make.tapPromise(
+      { name: 'RspackLoaderWorkerPool', stage: Number.NEGATIVE_INFINITY },
+      () => startNativeLoaderWorkers(),
+    );
+  }
+  if (compiling || compiler._lastCompilation !== undefined) {
+    void startNativeLoaderWorkers().catch(() => {});
+  }
+}

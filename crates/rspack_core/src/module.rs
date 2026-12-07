@@ -2,14 +2,17 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, Weak},
+  sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec},
+  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{Identifiable, Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Result};
@@ -30,10 +33,10 @@ use crate::{
   CssExportType, CssExportsConvention, DependenciesBlock, DependenciesBlockData,
   DependencyCodeGenerationRef, DependencyId, DependencyRef, ExportProvided, ExportsInfoArtifact,
   ExternalModule, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer, ModuleOptions,
-  ModuleType, NormalModule, OptimizationBailoutItem, RawModule, Resolve, ResolverFactory,
-  RuntimeSpec, SelfModule, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
-  TypeReexportPresenceMode, concatenated_module::ConcatenatedModule,
+  ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
+  ModuleOptions, ModuleType, NormalModule, OptimizationBailoutItem, RawModule, Resolve,
+  ResolverFactory, RuntimeSpec, SelfModule, SharedPluginDriver, SideEffectsStateArtifact, Snapshot,
+  SourceType, TypeReexportPresenceMode, concatenated_module::ConcatenatedModule,
   dependencies_block::dependencies_block_update_hash, get_target,
   value_cache_versions::ValueCacheVersions,
 };
@@ -50,6 +53,7 @@ pub struct BuildContext {
   pub value_cache_versions: ValueCacheVersions,
   pub file_system_info: FileSystemInfo,
   pub resolver_factory: Arc<ResolverFactory>,
+  pub module_executor: Option<ModuleExecutorHandle>,
   pub runtime_template: ModuleCodeTemplate,
   pub plugin_driver: SharedPluginDriver,
   pub fs: Arc<dyn ReadableFileSystem>,
@@ -327,6 +331,8 @@ pub struct BuildInfo {
   /// while other properties are stored in KnownBuildInfo.
   #[cacheable(with=AsPreset)]
   pub extras: serde_json::Map<String, serde_json::Value>,
+  #[cacheable(with=Skip)]
+  pub extras_version: u64,
   #[cacheable(with=AsVec)]
   pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
@@ -364,8 +370,16 @@ impl Default for BuildInfo {
       import_phase: ImportPhase::Evaluation,
       isolated_dts: None,
       extras: Default::default(),
+      extras_version: 0,
       deferred_pure_checks: HashSet::default(),
     }
+  }
+}
+
+impl BuildInfo {
+  pub fn bump_extras_version(&mut self) {
+    static NEXT_EXTRAS_VERSION: AtomicU64 = AtomicU64::new(1);
+    self.extras_version = NEXT_EXTRAS_VERSION.fetch_add(1, Ordering::Relaxed);
   }
 }
 

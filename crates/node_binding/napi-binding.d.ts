@@ -473,6 +473,8 @@ export interface AssetInfoRelated {
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
 
+export declare function beginJsTaskImport(): ExternalObject<'JsTaskImport'>
+
 export interface BuiltinPlugin {
   name: BuiltinPluginName | CustomPluginName
   options: unknown
@@ -596,6 +598,8 @@ export interface ContextInfo {
   issuerLayer?: string
 }
 
+export declare function endJsTaskImport(permit: ExternalObject<'JsTaskImport'>): void
+
 export declare enum EnforceExtension {
   Auto = 0,
   Enabled = 1,
@@ -611,6 +615,16 @@ export declare const EXPECTED_RSPACK_CORE_VERSION: string
 export declare function externalModuleGetUserRequest(module: Module): string
 
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
+
+/**
+ * The returned holder transfers its strong reference to a JsCompiler. Worker
+ * registration is owned by the main subscription and returns an empty holder.
+ */
+export declare function getJsTaskSubscription(): ExternalObject<'JsTaskSubscription'>
+
+export declare function isCompilerThreadAlive(threadId: number): boolean
+
+export declare function isLoaderWorkerAlive(threadId: number): boolean
 
 export interface JsAddingRuntimeModule {
   name: string
@@ -799,6 +813,12 @@ export interface JsDiagnosticLocation {
   length: number
 }
 
+export interface JsEmittedFile {
+  filename: string
+  source: JsSourceFromJs
+  assetInfo?: AssetInfo | undefined
+}
+
 export interface JsEntryData {
   dependencies: Array<Dependency>
   includeDependencies: Array<Dependency>
@@ -937,6 +957,7 @@ export interface JsLoaderDescriptor {
   cache: boolean
   codeFilter?: string | RegExp
   parallel?: boolean | RawLoaderParallelOptions
+  optionsSerialized?: Buffer
 }
 
 export interface JsLoaderItemState {
@@ -951,6 +972,8 @@ export interface JsLoaderRunEffects {
   diagnostics?: Array<JsRspackDiagnostic>
   parseMeta?: Record<string, string>
   loadersWithoutPitch?: Array<string>
+  emittedFiles?: Array<JsEmittedFile>
+  buildInfoExtras?: Record<string, any>
 }
 
 export interface JsLoaderRunInputs {
@@ -961,6 +984,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  additionalDataNeedsSerialization: boolean
 }
 
 export interface JsLoaderRunRequest {
@@ -977,6 +1001,7 @@ export interface JsLoaderRunState {
   /** Content maybe empty in pitching stage */
   content: string | Buffer | null
   additionalData?: any
+  additionalDataSerialized?: Buffer
   sourceMap?: Buffer
   cacheable: boolean
   dependencies: JsLoaderDependencies
@@ -1594,6 +1619,48 @@ export interface JsTap {
 export interface JsVirtualFile {
   path: string
   content: string
+}
+
+export interface JsWorkerLoaderModule {
+  type: string
+  identifier: string
+  matchResource?: string
+  request: string
+  userRequest: string
+  rawRequest: string
+  buildInfoExtras?: Record<string, any>
+}
+
+export interface JsWorkerLoaderOutputOptions {
+  environment: RawEnvironment
+  hashSalt?: string
+  hashFunction: string
+  hashDigest: string
+  hashDigestLength: number
+}
+
+export interface JsWorkerLoaderRunInputs {
+  compilerId: CompilerId
+  compilationId: CompilationId
+  compilerThreadId: number
+  resource: string
+  hot: Readonly<boolean>
+  mode: 'development' | 'production' | 'none'
+  sourceMap: boolean
+  simpleSourceMap: boolean
+  rootContext: string
+  loaderOptionsSerialized?: Buffer
+  outputOptions: JsWorkerLoaderOutputOptions
+  _module: JsWorkerLoaderModule
+  loaders: Array<JsLoaderDescriptor>
+  loaderState: Readonly<JsLoaderState>
+  loaderChainStart: number
+  loaderChainEnd: number
+}
+
+export interface JsWorkerLoaderRunRequest {
+  inputs: JsWorkerLoaderRunInputs
+  state: JsLoaderRunState
 }
 
 export interface KnownAssetInfo {
@@ -2798,6 +2865,7 @@ export interface RawLoaderMetadata {
   optionsCacheKey?: string
   codeFilter?: string | RegExp
   parallel?: boolean | RawLoaderParallelOptions
+  optionsSerialized?: Buffer
 }
 
 export interface RawLoaderParallelOptions {
@@ -3403,6 +3471,8 @@ export interface RealDependencyLocation {
   end?: SourcePosition
 }
 
+export declare function registerCompilerThread(threadId: number): void
+
 /** * this is a process level tracing, which means it would be shared by all compilers in the same process
  * only the first call would take effect, the following calls would be ignored
  * Some code is modified based on
@@ -3527,6 +3597,13 @@ export interface RegisterJsTaps {
   registerRsdoctorPluginAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>
 }
 
+/** Register one compiler-independent entry point in the current JS env. */
+export declare function registerJsTaskRunner(runner: (task: { type: 'loader'; request: JsWorkerLoaderRunRequest; getResolver: (options?: RawResolveOptionsWithDependencyType) => JsResolver; importModule: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void }) => Promise<JsLoaderRunResult>, workerId?: number | undefined | null): void
+
+export declare function registerLoaderWorker(id: number): void
+
+export declare function registerSharedLoaderPool(): boolean
+
 export interface ResolveResult {
   path?: string
   error?: string
@@ -3566,6 +3643,8 @@ export interface SourcePosition {
   line: number
   column?: number
 }
+
+export declare function stopLoaderWorker(id: number): void
 
 export declare function sync(path: string, request: string): ResolveResult
 
@@ -3629,3 +3708,5 @@ export interface TsconfigOptions {
    */
   references?: 'auto' | string[]
 }
+
+export declare function useSharedLoaderPool(isMainThread: boolean): boolean
