@@ -1,3 +1,4 @@
+use rspack_core::ReferencedSpecifier;
 use rspack_intern::AtomRef;
 use rspack_util::{
   SpanExt,
@@ -13,7 +14,7 @@ use super::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
   },
-  object_and_members_to_name,
+  member_property_key_data_can_be_atom, member_property_to_atom, object_and_members_to_name,
 };
 use crate::{
   Atom,
@@ -32,6 +33,31 @@ fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
   tag == CREATED_REQUIRE_IDENTIFIER_TAG
     || (include_create_require_fn
       && (tag == CREATE_REQUIRE_SPECIFIER_TAG || tag == CREATE_REQUIRE_EVALUATED_TAG))
+}
+
+/// Skip members already handled by the static member-chain hooks.
+fn static_member_chain_root(ast: &Ast, mut expr: Expr) -> Expr {
+  while let Some(member) = expr.as_member_expression(ast) {
+    let property = member.property(ast);
+    let static_property = if member.computed(ast) {
+      member_property_key_data_can_be_atom(ast, ast.property_key_data(property))
+    } else {
+      property.as_identifier_name(ast).is_some()
+    };
+    if member.optional(ast) || !static_property {
+      break;
+    }
+    expr = member.object(ast);
+  }
+  expr
+}
+
+fn has_tree_shaking_target_root(ast: &Ast, expr: Expr) -> bool {
+  match ast.expr_data(static_member_chain_root(ast, expr)) {
+    ExprData::IdentifierReference(_) | ExprData::CallExpression(_) => true,
+    ExprData::AwaitExpression(await_expr) => await_expr.argument(ast).is_import_expression(ast),
+    _ => false,
+  }
 }
 
 impl JavascriptParser<'_> {
@@ -1280,6 +1306,74 @@ impl JavascriptParser<'_> {
     }
   }
 
+  fn record_tree_shaking_member_reference(
+    &mut self,
+    member: MemberExpression,
+    is_call: bool,
+  ) -> Option<Span> {
+    if !self.compiler_options.optimization.used_exports.is_enable()
+      || self.active_synthetic_ast.is_some()
+    {
+      return None;
+    }
+    let ast = self.ast.ast;
+    let expr = Expr::MemberExpression(member);
+    let mut root = static_member_chain_root(ast, expr);
+    let mut base = None;
+    while let Some(computed) = root.as_member_expression(ast) {
+      if computed.optional(ast) || !computed.computed(ast) {
+        return None;
+      }
+      let object = computed.object(ast);
+      base = Some(object);
+      root = static_member_chain_root(ast, object);
+    }
+    // Keep the longest static prefix for its normal hook (e.g. Icons.sub in Icons.sub[key]).
+    let base = base?;
+    if !has_tree_shaking_target_root(ast, base) {
+      return None;
+    }
+    let target = base
+      .as_await_expression(ast)
+      .map_or(base, |a| a.argument(ast))
+      .span(ast);
+    if self.tree_shaking_member_references.contains_key(&target) {
+      return None;
+    }
+    let mut cur = expr;
+    let mut names = Vec::new();
+    while cur != base {
+      let m = cur.as_member_expression(ast)?;
+      let name = match ast.property_key_data(m.property(ast)) {
+        PropertyKeyData::IdentifierName(id) if !m.computed(ast) => {
+          Atom::from(ast.get_utf8(id.name(ast)))
+        }
+        PropertyKeyData::Expr(key) if m.computed(ast) => {
+          member_property_to_atom(ast, key).or_else(|| self.evaluate_tree_shaking_key(key))?
+        }
+        _ => return None,
+      };
+      names.push(name);
+      cur = m.object(ast);
+    }
+    names.reverse();
+    let specifier = if is_call || self.in_tagged_template_tag {
+      ReferencedSpecifier::new_call(
+        names,
+        self
+          .javascript_options
+          .strict_this_context_on_imports
+          .unwrap_or(false),
+      )
+    } else {
+      ReferencedSpecifier::new(names)
+    };
+    self
+      .tree_shaking_member_references
+      .insert(target, specifier);
+    Some(target)
+  }
+
   fn walk_member_expression(&mut self, expr: MemberExpression) {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
@@ -1362,13 +1456,23 @@ impl JavascriptParser<'_> {
     }
 
     // (await import(...)).a.b
-    if let Some((call, members, await_expr)) = await_import_member {
+    if let Some((call, mut members, await_expr)) = await_import_member {
       if self.is_top_level_scope() {
         self.plugin_drive().top_level_await_expr(self, await_expr);
       }
+      let mut is_call = false;
+      if !self.tree_shaking_member_references.is_empty()
+        && !self.member_expr_in_optional_chain
+        && static_member_chain_root(ast, Expr::MemberExpression(expr))
+          == Expr::AwaitExpression(await_expr)
+        && let Some(specifier) = self.take_tree_shaking_member_reference(expr.span(ast))
+      {
+        members.extend(specifier.names);
+        is_call = specifier.is_call;
+      }
       if self
         .plugin_drive()
-        .import_call(self, call, None, Some((&members, false)))
+        .import_call(self, call, None, Some((&members, is_call)))
         .unwrap_or_default()
       {
         return;
@@ -1376,7 +1480,11 @@ impl JavascriptParser<'_> {
     }
 
     self.member_expr_in_optional_chain = false;
+    let inserted = self.record_tree_shaking_member_reference(expr, false);
     self.walk_expression(object);
+    if let Some(span) = inserted {
+      self.tree_shaking_member_references.remove(&span);
+    }
     if expr.computed(ast)
       && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
     {
@@ -1769,7 +1877,11 @@ impl JavascriptParser<'_> {
     }
 
     if let Some(member) = callee_member {
+      let inserted = self.record_tree_shaking_member_reference(member, true);
       self.walk_expression(member.object(ast));
+      if let Some(span) = inserted {
+        self.tree_shaking_member_references.remove(&span);
+      }
       if member.computed(ast)
         && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
       {
@@ -1829,7 +1941,27 @@ impl JavascriptParser<'_> {
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
     if self.plugin_drive().binary_expression(self, expr).is_none() {
       let ast = self.ast.ast;
-      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      let left = expr.left(ast);
+      let right = expr.right(ast);
+      self.walk_expression(left);
+      if expr.operator(ast) == BinaryOperator::In
+        && has_tree_shaking_target_root(ast, right)
+        && let Some(key) = self.evaluate_tree_shaking_key(left)
+      {
+        let target = right
+          .as_await_expression(ast)
+          .map_or(right, |a| a.argument(ast))
+          .span(ast);
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+          self.tree_shaking_member_references.entry(target)
+        {
+          entry.insert(ReferencedSpecifier::new(vec![key]));
+          self.walk_expression(right);
+          self.tree_shaking_member_references.remove(&target);
+          return;
+        }
+      }
+      self.walk_expression(right);
     }
   }
 

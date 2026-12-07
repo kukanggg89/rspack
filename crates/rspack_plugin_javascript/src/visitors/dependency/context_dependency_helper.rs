@@ -4,10 +4,87 @@ use concat_string::concat_string;
 use itertools::Itertools;
 use rspack_core::parse_resource;
 use rspack_error::{Diagnostic, Severity};
-use rspack_util::{json_stringify_str, quote_meta};
+use rspack_util::{SpanExt, json_stringify_str, quote_meta};
+use swc_next_ecma_ast::{BinaryOperator, Expr, ExprData, GetSpan, PropertyKeyData};
 
 use super::{JavascriptParser, create_traceable_error};
-use crate::utils::eval::{BasicEvaluatedExpression, TemplateStringKind};
+use crate::{
+  parser_plugin::InitializeEvaluating,
+  utils::eval::{self, BasicEvaluatedExpression, ConstBinding, TemplateStringKind},
+};
+
+impl<'parser> JavascriptParser<'parser> {
+  /// A local binding is a dynamic segment of a module request. Keep its source
+  /// range so the context dependency can replace just the static parts.
+  pub(crate) fn evaluate_module_request(
+    &mut self,
+    expr: Expr,
+  ) -> BasicEvaluatedExpression<'parser> {
+    let value = self.evaluate_expression(expr);
+    if value.const_binding == ConstBinding::Runtime {
+      self.module_request_part(expr)
+    } else {
+      value
+    }
+  }
+
+  fn module_request_part(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
+    let ast = self.ast.ast;
+    let span = expr.span(ast);
+    let result = match ast.expr_data(expr) {
+      ExprData::TemplateLiteral(tpl) => {
+        eval::eval_tpl_expression(self, tpl, Self::module_request_part)
+      }
+      ExprData::TaggedTemplateExpression(tpl) => {
+        eval::eval_tagged_tpl_expression(self, tpl, Self::module_request_part)
+      }
+      ExprData::ConditionalExpression(cond) => {
+        eval::eval_cond_expression(self, cond, Self::module_request_part)
+      }
+      ExprData::BinaryExpression(bin) if bin.operator(ast) == BinaryOperator::Add => {
+        let mut additions = vec![bin];
+        let mut left = bin.left(ast);
+        while let Some(add) = left.as_binary_expression(ast)
+          && add.operator(ast) == BinaryOperator::Add
+        {
+          additions.push(add);
+          left = add.left(ast);
+        }
+        let mut result = self.module_request_part(left);
+        while let Some(add) = additions.pop() {
+          let span = add.span(ast);
+          let right = self.module_request_part(add.right(ast));
+          result = eval::fold_add(result, right, span).unwrap_or_else(|| {
+            BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi())
+          });
+        }
+        Some(result)
+      }
+      ExprData::CallExpression(call)
+        if let Some(member) = call.callee(ast).as_member_expression(ast)
+          && let PropertyKeyData::IdentifierName(name) =
+            ast.property_key_data(member.property(ast))
+          && ast.get_utf8(name.name(ast)) == "concat" =>
+      {
+        let receiver = self.module_request_part(member.object(ast));
+        InitializeEvaluating::evaluate_string_method(
+          self,
+          "concat",
+          call,
+          &receiver,
+          Self::module_request_part,
+        )
+      }
+      _ => {
+        let evaluated = self.evaluate_expression(expr);
+        (evaluated.const_binding != ConstBinding::Runtime).then_some(evaluated)
+      }
+    };
+    result
+      .unwrap_or_else(|| BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi()))
+      .with_expression_ast(Some(expr), self.active_synthetic_ast)
+  }
+}
 
 fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut JavascriptParser) {
   let Some(expression) = evaluated.expression() else {

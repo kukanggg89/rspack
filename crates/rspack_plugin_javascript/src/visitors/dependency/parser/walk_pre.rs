@@ -6,7 +6,9 @@ use swc_next_ecma_ast::*;
 
 use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
-  Atom, parser_plugin::JavascriptParserPlugin, utils::eval::BasicEvaluatedExpression,
+  Atom,
+  parser_plugin::{JavascriptParserPlugin, tree_shaking_key},
+  utils::eval::BasicEvaluatedExpression,
   visitors::DestructuringAssignmentProperties,
 };
 
@@ -258,13 +260,23 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let id = Atom::from(eval_property_key(self, key).as_string()?);
+      let evaluated = eval_property_key(self, key);
+      let can_mangle = evaluated.const_binding == crate::utils::eval::ConstBinding::None;
+      let id = if can_mangle {
+        Atom::from(evaluated.as_string()?)
+      } else {
+        if !self.compiler_options.optimization.used_exports.is_enable() {
+          return None;
+        }
+        tree_shaking_key(&evaluated)?
+      };
 
       keys.insert(DestructuringAssignmentProperty {
         id,
         range: key.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
+        can_mangle,
       });
     }
     Some(keys)
@@ -289,6 +301,7 @@ impl JavascriptParser<'_> {
         range: element.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
+        can_mangle: true,
       });
     }
     Some(keys)

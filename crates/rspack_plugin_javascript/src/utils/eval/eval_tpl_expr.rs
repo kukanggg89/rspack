@@ -1,5 +1,5 @@
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
-use swc_next_ecma_ast::{GetSpan, TaggedTemplateExpression, TemplateLiteral};
+use swc_next_ecma_ast::{Expr, GetSpan, TaggedTemplateExpression, TemplateLiteral};
 
 use super::BasicEvaluatedExpression;
 use crate::visitors::JavascriptParser;
@@ -14,6 +14,7 @@ fn get_simplified_template_result<'parser>(
   parser: &mut JavascriptParser<'parser>,
   kind: TemplateStringKind,
   template: TemplateLiteral,
+  evaluate: impl Fn(&mut JavascriptParser<'parser>, Expr) -> BasicEvaluatedExpression<'parser>,
 ) -> Option<Vec<BasicEvaluatedExpression<'parser>>> {
   let ast = parser.ast.ast;
   let quasis_nodes = template.quasis(ast);
@@ -29,7 +30,8 @@ fn get_simplified_template_result<'parser>(
     let quasi_span = quasi_node.span(ast);
     if index > 0 {
       let previous = parts.last_mut().expect("template has a preceding quasi");
-      let expression = parser.evaluate_expression(
+      let expression = evaluate(
+        parser,
         expressions
           .next()
           .expect("template has an expression before each non-leading quasi"),
@@ -56,9 +58,10 @@ fn get_simplified_template_result<'parser>(
 pub fn eval_tpl_expression<'parser>(
   parser: &mut JavascriptParser<'parser>,
   template: TemplateLiteral,
+  evaluate: impl Fn(&mut JavascriptParser<'parser>, Expr) -> BasicEvaluatedExpression<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let kind = TemplateStringKind::Cooked;
-  let mut parts = get_simplified_template_result(parser, kind, template)?;
+  let mut parts = get_simplified_template_result(parser, kind, template, evaluate)?;
   let span = template.span(parser.ast.ast);
   if parts.len() == 1 {
     let mut part = parts.remove(0);
@@ -75,6 +78,7 @@ pub fn eval_tpl_expression<'parser>(
 pub fn eval_tagged_tpl_expression<'parser>(
   parser: &mut JavascriptParser<'parser>,
   tagged: TaggedTemplateExpression,
+  evaluate: impl Fn(&mut JavascriptParser<'parser>, Expr) -> BasicEvaluatedExpression<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = parser.ast.ast;
   let tag = parser.evaluate_expression(tagged.tag(ast));
@@ -82,7 +86,7 @@ pub fn eval_tagged_tpl_expression<'parser>(
     return None;
   }
   let kind = TemplateStringKind::Raw;
-  let parts = get_simplified_template_result(parser, kind, tagged.quasi(ast))?;
+  let parts = get_simplified_template_result(parser, kind, tagged.quasi(ast), evaluate)?;
   let span = tagged.span(ast);
   let mut result = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   result.set_template_string(parts, kind);

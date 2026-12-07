@@ -1651,7 +1651,7 @@ impl CommonJsImportsParserPlugin {
     }
 
     let argument_expr = argument_expression(ast, argument);
-    let param = parser.evaluate_expression(argument_expr);
+    let param = parser.evaluate_module_request(argument_expr);
     let range = call_expr.callee(parser.ast.ast).span(parser.ast.ast).into();
     let loc = parser.to_dependency_location(range);
     let require_resolve_header_dependency =
@@ -1775,7 +1775,7 @@ impl CommonJsImportsParserPlugin {
     {
       return None;
     }
-    let param = parser.evaluate_expression(argument_expression(ast, arg));
+    let param = parser.evaluate_module_request(argument_expression(ast, arg));
     let member_span = member_expr.span(parser.ast.ast);
     let range = DependencyRange::from(member_span);
     let loc = parser.to_dependency_location(range);
@@ -1808,18 +1808,22 @@ impl CommonJsImportsParserPlugin {
       let (start, end) = param.range();
       let range_expr = DependencyRange::new(start, end);
       let loc = parser.to_dependency_location(range_expr);
-      let referenced_specifiers =
-        parser
-          .destructuring_assignment_properties
-          .get(&span)
-          .map(|keys| {
-            let mut refs = Vec::new();
-            keys.traverse_on_leaf(&mut |stack| {
-              let names = stack.iter().map(|p| p.id.clone()).collect();
-              refs.push(ReferencedSpecifier::new(names));
-            });
-            refs
+      let referenced_specifiers = parser
+        .destructuring_assignment_properties
+        .get(&span)
+        .map(|keys| {
+          let mut refs = Vec::new();
+          keys.traverse_on_leaf(&mut |stack| {
+            let names = stack.iter().map(|p| p.id.clone()).collect();
+            refs.push(ReferencedSpecifier::new(names));
           });
+          refs
+        })
+        .or_else(|| {
+          parser
+            .take_tree_shaking_member_reference(span)
+            .map(|s| vec![s])
+        });
       let mut dep = if let Some(context) = request_context {
         CommonJsRequireDependency::new_contextual(
           param.string().to_owned(),
@@ -1877,6 +1881,11 @@ impl CommonJsImportsParserPlugin {
           refs.push(ReferencedSpecifier::new(names));
         });
         refs
+      })
+      .or_else(|| {
+        parser
+          .take_tree_shaking_member_reference(call_span)
+          .map(|s| vec![s])
       });
     let dep = create_commonjs_require_context_dependency(
       parser,
@@ -1932,7 +1941,7 @@ impl CommonJsImportsParserPlugin {
       return Some(true);
     }
 
-    let param = parser.evaluate_expression(argument_expr);
+    let param = parser.evaluate_module_request(argument_expr);
     if param.is_conditional() {
       let mut is_expression = false;
       for p in param.options() {
@@ -2224,6 +2233,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
             .get_require_mut_expect(&data.require_span)
             .add_reference(ids);
         }
+      } else if let Some(specifier) = parser.take_tree_shaking_member_reference(span) {
+        parser
+          .common_js_require_references
+          .get_require_mut_expect(&data.require_span)
+          .references
+          .push(specifier);
       } else {
         parser
           .common_js_require_references
@@ -2286,10 +2301,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       .expect_get_tag_info(parser.current_tag_info?);
     let data = RequireTagData::downcast(tag_info.data.clone()?);
     let ids = get_non_optional_part(members, members_optionals);
+    let mut names = ids.to_vec();
+    let reference = if ids.len() == members.len()
+      && let Some(specifier) = parser.take_tree_shaking_member_reference(_expr.span(parser.ast.ast))
+    {
+      names.extend(specifier.names);
+      ReferencedSpecifier { names, ..specifier }
+    } else {
+      ReferencedSpecifier::new(names)
+    };
     parser
       .common_js_require_references
       .get_require_mut_expect(&data.require_span)
-      .add_reference(ids.to_vec());
+      .references
+      .push(reference);
     Some(true)
   }
 

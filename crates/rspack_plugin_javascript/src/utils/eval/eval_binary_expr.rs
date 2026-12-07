@@ -303,8 +303,15 @@ fn handle_add<'parser>(
   let ast = scanner.ast.ast;
   assert_eq!(expr.operator(ast), BinaryOperator::Add);
   let right = scanner.evaluate_expression(expr.right(ast));
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  fold_add(left, right, expr.span(ast))
+}
+
+pub(crate) fn fold_add<'parser>(
+  left: BasicEvaluatedExpression<'parser>,
+  right: BasicEvaluatedExpression<'parser>,
+  span: swc_next_ecma_ast::Span,
+) -> Option<BasicEvaluatedExpression<'parser>> {
+  let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   if left.could_have_side_effects() || right.could_have_side_effects() {
     res.set_side_effects(true)
   }

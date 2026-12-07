@@ -70,6 +70,27 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
     expr: CallExpression,
     param: &BasicEvaluatedExpression<'p>,
   ) -> Option<BasicEvaluatedExpression<'p>> {
+    Self::evaluate_string_method(
+      parser,
+      property,
+      expr,
+      param,
+      JavascriptParser::evaluate_expression,
+    )
+  }
+}
+
+impl InitializeEvaluating {
+  pub(crate) fn evaluate_string_method<'p>(
+    parser: &mut JavascriptParser<'p>,
+    property: &str,
+    expr: CallExpression,
+    param: &BasicEvaluatedExpression<'p>,
+    evaluate: impl Fn(
+      &mut JavascriptParser<'p>,
+      swc_next_ecma_ast::Expr,
+    ) -> BasicEvaluatedExpression<'p>,
+  ) -> Option<BasicEvaluatedExpression<'p>> {
     let ast = parser.ast.ast;
     let args = expr.arguments(ast);
     if ast
@@ -81,12 +102,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
     let span = expr.span(ast);
     if property == INDEXOF_METHOD_NAME && param.is_string() {
       let arg1 = (!args.is_empty()).then_some(true).and_then(|_| {
-        let arg = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);
+        let arg = evaluate(parser, ast.first(args)?.as_expr(ast)?);
         arg.is_string().then_some(arg)
       });
 
       let arg2 = (args.len() >= 2).then_some(true).and_then(|_| {
-        let arg = parser.evaluate_expression(ast.second(args)?.as_expr(ast)?);
+        let arg = evaluate(parser, ast.second(args)?.as_expr(ast)?);
         arg.is_number().then_some(arg)
       });
 
@@ -105,7 +126,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       && (args.len() == 1 || args.len() == 2)
     {
       let str = param.string();
-      let arg1 = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);
+      let arg1 = evaluate(parser, ast.first(args)?.as_expr(ast)?);
       if !arg1.is_number() || arg1.could_have_side_effects() {
         return None;
       }
@@ -118,7 +139,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
           _ => unreachable!(),
         }
       } else {
-        let arg2 = parser.evaluate_expression(ast.second(args)?.as_expr(ast)?);
+        let arg2 = evaluate(parser, ast.second(args)?.as_expr(ast)?);
         if !arg2.is_number() || arg2.could_have_side_effects() {
           return None;
         }
@@ -146,11 +167,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       res.set_side_effects(param.could_have_side_effects());
       return Some(res);
     } else if property == REPLACE_METHOD_NAME && param.is_string() && args.len() == 2 {
-      let arg1 = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);
+      let arg1 = evaluate(parser, ast.first(args)?.as_expr(ast)?);
       if !arg1.is_string() && !arg1.is_regexp() {
         return None;
       }
-      let arg2 = parser.evaluate_expression(ast.second(args)?.as_expr(ast)?);
+      let arg2 = evaluate(parser, ast.second(args)?.as_expr(ast)?);
       if !arg2.is_string() {
         return None;
       }
@@ -177,7 +198,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       let mut has_unknown_params = false;
       let mut inner_exprs: Vec<BasicEvaluatedExpression<'p>> = Vec::new();
       for arg in ast.nodes(args).rev() {
-        let arg_expr = parser.evaluate_expression(arg.as_expr(ast)?);
+        let arg_expr = evaluate(parser, arg.as_expr(ast)?);
         if has_unknown_params || (!arg_expr.is_string() && !arg_expr.is_number()) {
           has_unknown_params = true;
           inner_exprs.push(arg_expr);
@@ -238,7 +259,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
         return Some(eval);
       }
     } else if property == SPLIT_METHOD_NAME && param.is_string() && args.len() == 1 {
-      let arg = parser.evaluate_expression(ast.first(args)?.as_expr(ast)?);
+      let arg = evaluate(parser, ast.first(args)?.as_expr(ast)?);
       let array: Vec<String> = if arg.is_string() {
         param
           .string()

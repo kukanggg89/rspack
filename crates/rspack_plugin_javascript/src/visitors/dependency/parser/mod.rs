@@ -26,8 +26,8 @@ use rspack_core::{
   DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
   DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
   JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  ModuleType, ParseMeta, ReferencedSpecifier, ResourceData, ResourceIdentifier,
+  SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -386,6 +386,7 @@ pub struct DestructuringAssignmentProperty {
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
   pub pattern: Option<DestructuringAssignmentProperties>,
   pub shorthand: bool,
+  pub can_mangle: bool,
 }
 
 #[cacheable]
@@ -522,6 +523,9 @@ pub struct JavascriptParser<'parser> {
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
+  pub(crate) evaluated_const_binding: eval::ConstBinding,
+  pub(crate) has_sloppy_direct_eval: Option<bool>,
+  pub(crate) tree_shaking_member_references: FxHashMap<Span, ReferencedSpecifier>,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
   pub(crate) dynamic_import_references: ImportsReferencesState,
   pub(crate) common_js_require_references: RequireReferencesState,
@@ -652,9 +656,7 @@ impl<'parser> JavascriptParser<'parser> {
     if inline_exports {
       build_info.inline_exports = true;
     }
-    plugins.push(Box::new(parser_plugin::ConstValuePlugin::new(
-      inline_exports,
-    )));
+    plugins.push(Box::new(parser_plugin::ConstValuePlugin));
     if compiler_options.optimization.inner_graph {
       plugins.push(Box::new(parser_plugin::InnerGraphParserPlugin::new(
         compiler_options.experiments.pure_functions,
@@ -738,6 +740,9 @@ impl<'parser> JavascriptParser<'parser> {
       worker_index: 0,
       module_identifier,
       member_expr_in_optional_chain: false,
+      evaluated_const_binding: Default::default(),
+      has_sloppy_direct_eval: None,
+      tree_shaking_member_references: Default::default(),
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -1754,13 +1759,26 @@ impl<'parser> JavascriptParser<'parser> {
 }
 
 impl<'parser> JavascriptParser<'parser> {
+  pub(crate) fn take_tree_shaking_member_reference(
+    &mut self,
+    span: Span,
+  ) -> Option<ReferencedSpecifier> {
+    if self.active_synthetic_ast.is_some() {
+      return None;
+    }
+    self.tree_shaking_member_references.remove(&span)
+  }
+
   pub fn evaluate_expression(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
     let span = expr.span(self.ast.ast);
-    match self.evaluating(expr) {
-      Some(evaluated) => evaluated.with_expression_ast(Some(expr), self.active_synthetic_ast),
-      None => BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi())
-        .with_expression_ast(Some(expr), self.active_synthetic_ast),
-    }
+    // Folding hooks can return a fresh value. Carry the reads of their operands with it.
+    let outer = std::mem::take(&mut self.evaluated_const_binding);
+    let mut evaluated = self
+      .evaluating(expr)
+      .unwrap_or_else(|| BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi()));
+    evaluated.const_binding = self.evaluated_const_binding;
+    self.evaluated_const_binding = outer.max(evaluated.const_binding);
+    evaluated.with_expression_ast(Some(expr), self.active_synthetic_ast)
   }
 
   fn add_synthetic_ast(&mut self, ast: &'parser ParsedJavaScriptAst<'parser>) -> usize {
@@ -1815,9 +1833,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
     let ast = self.ast.ast;
     match ast.expr_data(expr) {
-      ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),
+      ExprData::TemplateLiteral(tpl) => {
+        eval::eval_tpl_expression(self, tpl, Self::evaluate_expression)
+      }
       ExprData::TaggedTemplateExpression(tagged_tpl) => {
-        eval::eval_tagged_tpl_expression(self, tagged_tpl)
+        eval::eval_tagged_tpl_expression(self, tagged_tpl, Self::evaluate_expression)
       }
       ExprData::StringLiteral(_)
       | ExprData::NumericLiteral(_)
@@ -1825,7 +1845,9 @@ impl<'parser> JavascriptParser<'parser> {
       | ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::RegExpLiteral(_) => eval::eval_lit_expr(ast, expr),
-      ExprData::ConditionalExpression(cond) => eval::eval_cond_expression(self, cond),
+      ExprData::ConditionalExpression(cond) => {
+        eval::eval_cond_expression(self, cond, Self::evaluate_expression)
+      }
       ExprData::UnaryExpression(unary) => eval::eval_unary_expression(self, unary),
       ExprData::BinaryExpression(binary) => eval::eval_binary_expression(self, binary),
       ExprData::LogicalExpression(logical) => eval::eval_logical_expression(self, logical),

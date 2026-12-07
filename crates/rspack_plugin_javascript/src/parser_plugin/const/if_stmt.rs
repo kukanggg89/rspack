@@ -146,7 +146,7 @@ pub fn statement_if<'p>(
   let ast = scanner.ast.ast;
   let param = scanner.evaluate_expression(statement.test(ast));
   let boolean = param.as_bool()?;
-  if !param.could_have_side_effects() {
+  if param.can_replace_condition() {
     scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
       param.range().into(),
       boolean.to_string().into_boxed_str(),

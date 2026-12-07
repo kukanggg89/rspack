@@ -21,7 +21,7 @@ pub fn expression_logic_operator(
     } else {
       operator == LogicalOperator::Or
     };
-    if !param.could_have_side_effects() && (keep_right || param.is_bool()) {
+    if param.can_replace_condition() && (keep_right || param.is_bool()) {
       scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
         param.range().into(),
         format!(" {boolean}").into(),
@@ -43,7 +43,10 @@ pub fn expression_logic_operator(
   } else if operator == LogicalOperator::NullishCoalescing {
     let param = scanner.evaluate_expression(expr.left(ast));
     if let Some(keep_right) = param.as_nullish() {
-      if !param.could_have_side_effects() && keep_right {
+      if keep_right {
+        if !param.can_replace_condition() {
+          return None;
+        }
         scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
           param.range().into(),
           " null".into(),

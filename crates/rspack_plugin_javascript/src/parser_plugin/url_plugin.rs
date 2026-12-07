@@ -71,7 +71,7 @@ pub fn get_url_request(
     let arg2 = arg2.as_member_expression(ast)?;
     if is_meta_url(parser, arg2) {
       return parser
-        .evaluate_expression(arg1)
+        .evaluate_module_request(arg1)
         .as_string()
         .map(|req| (req, arg1.span(ast).real_lo(), arg2.span(ast).real_hi()));
     }
@@ -196,7 +196,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       return None;
     }
 
-    let param = parser.evaluate_expression(arg_expression);
+    let param = parser.evaluate_module_request(arg_expression);
     let result = create_context_dependency(&param, parser);
     let request = result.request();
     let options = ContextOptions {

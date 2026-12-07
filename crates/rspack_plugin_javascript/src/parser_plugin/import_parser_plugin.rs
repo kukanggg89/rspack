@@ -365,6 +365,27 @@ struct ImportTagData {
   export_path: Vec<Atom>,
 }
 
+impl ImportTagData {
+  fn add_tree_shaking_reference(
+    self,
+    parser: &mut JavascriptParser,
+    members: &[Atom],
+    specifier: ReferencedSpecifier,
+  ) {
+    let mut names = self.export_path;
+    names.extend_from_slice(members);
+    names.extend(specifier.names);
+    let references = parser
+      .dynamic_import_references
+      .get_import_mut_expect(&self.import_span);
+    if specifier.is_call {
+      references.add_call_reference(names, specifier.namespace_object_as_context);
+    } else {
+      references.add_reference(names);
+    }
+  }
+}
+
 fn add_import_member_reference(
   parser: &mut JavascriptParser,
   data: &ImportTagData,
@@ -459,6 +480,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           .get_import_mut_expect(&data.import_span)
           .add_reference(data.export_path.iter().cloned().chain(ids).collect());
       }
+    } else if let Some(specifier) = parser.take_tree_shaking_member_reference(span) {
+      data.add_tree_shaking_reference(parser, &[], specifier);
     } else {
       parser
         .dynamic_import_references
@@ -471,7 +494,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
   fn member_chain(
     &self,
     parser: &mut JavascriptParser<'p>,
-    _expr: HookMemberExpression,
+    expr: HookMemberExpression,
     for_name: &str,
     members: &[Atom],
     members_optionals: &[bool],
@@ -485,7 +508,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       .expect_get_tag_info(parser.current_tag_info?);
     let data = ImportTagData::downcast(tag_info.data.clone()?);
     let is_call = parser.in_tagged_template_tag;
-    add_import_member_reference(parser, &data, members, members_optionals, is_call);
+    if get_non_optional_part(members, members_optionals).len() == members.len()
+      && let Some(mut specifier) =
+        parser.take_tree_shaking_member_reference(expr.span(parser.ast.ast))
+    {
+      specifier.is_call |= is_call;
+      data.add_tree_shaking_reference(parser, members, specifier);
+    } else {
+      add_import_member_reference(parser, &data, members, members_optionals, is_call);
+    }
     Some(true)
   }
 
@@ -581,6 +612,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         .collect::<Vec<_>>()
     });
     let has_exports_magic_comment = exports.is_some();
+    let tree_shaking_member = if phase.is_source() {
+      None
+    } else {
+      parser.take_tree_shaking_member_reference(import_call_span)
+    };
 
     // `import.source(...)` resolves to the module source (`m["default"]`), not a
     // module namespace object, so namespace export inference does not apply.
@@ -613,6 +649,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           .collect(),
       );
     }
+    let is_statical = referenced_in_destructuring.is_some()
+      || referenced_in_variable.is_some()
+      || referenced_fulfilled_ns_obj.is_some()
+      || referenced_in_members.is_some()
+      || tree_shaking_member.is_some();
     if let Some((referenced_in_members, is_call)) = referenced_in_members {
       let referenced = if is_call {
         ReferencedSpecifier::new_call(
@@ -627,12 +668,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         ReferencedSpecifier::new(referenced_in_members.to_vec())
       };
       exports = Some(vec![referenced]);
+    } else if let Some(specifier) = tree_shaking_member {
+      exports = Some(vec![specifier]);
     }
 
-    let is_statical = referenced_in_destructuring.is_some()
-      || referenced_in_variable.is_some()
-      || referenced_fulfilled_ns_obj.is_some()
-      || referenced_in_members.is_some();
     if is_statical && has_exports_magic_comment {
       let mut error: Error = create_traceable_error(
         "Useless magic comments".into(),
@@ -646,7 +685,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     }
 
     let attributes = get_attributes_from_import_expr(parser.ast.ast, node);
-    let param = parser.evaluate_expression(dyn_imported);
+    let param = parser.evaluate_module_request(dyn_imported);
 
     let dep_locator = if param.is_string() {
       if matches!(mode, DynamicImportMode::Eager) {

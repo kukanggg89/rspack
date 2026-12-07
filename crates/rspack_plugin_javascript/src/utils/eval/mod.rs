@@ -17,7 +17,6 @@ use rspack_core::{DependencyId, DependencyRange};
 use rspack_util::ryu_js;
 use swc_next_ecma_ast::{Expr, Span};
 
-pub(crate) use self::eval_source::eval_source_with_warning;
 pub use self::{
   eval_array_expr::eval_array_expression,
   eval_binary_expr::{eval_binary_expression, eval_logical_expression},
@@ -30,6 +29,7 @@ pub use self::{
   eval_tpl_expr::{TemplateStringKind, eval_tagged_tpl_expression, eval_tpl_expression},
   eval_unary_expr::eval_unary_expression,
 };
+pub(crate) use self::{eval_binary_expr::fold_add, eval_source::eval_source_with_warning};
 use crate::{
   Atom,
   visitors::{AtomMembers, ExportedVariableInfo, MemberRanges, OptionalMembers},
@@ -140,6 +140,20 @@ impl fmt::Debug for EvaluatedExpression {
   }
 }
 
+/// The bindings read to establish a value. A local read can still throw in
+/// its temporal dead zone even when its value after initialization is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ConstBinding {
+  #[default]
+  None,
+  /// A top-level read after initialization in the same execution scope.
+  Module,
+  /// A module binding referenced from a function that may run before initialization.
+  CapturedModule,
+  /// Preserve the binding read when emitting the expression.
+  Runtime,
+}
+
 #[derive(Debug, Clone)]
 pub struct BasicEvaluatedExpression<'a> {
   // The handle is meaningful only with the parser-owned AST used for this evaluation.
@@ -149,6 +163,7 @@ pub struct BasicEvaluatedExpression<'a> {
   falsy: bool,
   truthy: bool,
   side_effects: bool,
+  pub(crate) const_binding: ConstBinding,
   nullish: Option<bool>,
 }
 
@@ -167,6 +182,7 @@ impl<'a> BasicEvaluatedExpression<'a> {
       falsy: false,
       truthy: false,
       side_effects: true,
+      const_binding: ConstBinding::None,
       nullish: None,
     }
   }
@@ -380,6 +396,10 @@ impl<'a> BasicEvaluatedExpression<'a> {
       (Payload::BigInt(a), Payload::BigInt(b)) => a == b,
       _ => false,
     }
+  }
+
+  pub(crate) fn can_replace_condition(&self) -> bool {
+    !self.could_have_side_effects() && self.const_binding <= ConstBinding::Module
   }
 
   pub fn could_have_side_effects(&self) -> bool {
