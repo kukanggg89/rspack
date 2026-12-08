@@ -74,7 +74,13 @@ You can configure the data to be filtered through `RSPACK_PROFILE`. Rspack provi
 - `RSPACK_PROFILE=OVERVIEW`: The default value, only shows the core build process, generating a smaller JSON file
 - `RSPACK_PROFILE=ALL`: Includes all trace events, used for more complex analysis, generating a larger JSON file
 
-Apart from the presets, other strings will be passed directly to [Env Filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#example-syntax), supporting more complex filtering strategies:
+Apart from the presets, other strings are parsed as a comma-separated list of filter directives. The supported directives are:
+
+- `level`: a global level (`off`, `error`, `warn`, `info`, `debug`, or `trace`)
+- `target`: enable every level for a module target (prefix match)
+- `target=level`: enable levels up to `level` for a module target (prefix match)
+
+When multiple directives match a target, the most specific (longest) target wins. Span-field filters and regular expressions from `tracing-subscriber`'s `EnvFilter` are not supported.
 
 ### Tracing level filter
 
@@ -96,7 +102,7 @@ RSPACK_TRACE_LAYER=logger RSPACK_PROFILE=rspack_resolver
 
 ### Mixed filtering
 
-EnvFilter supports mixed use of multiple filtering conditions to implement more complex filtering strategies:
+The filter supports mixed use of multiple filtering conditions to implement more complex filtering strategies:
 
 ```sh
 # View WARN level logs in the rspack_core crate

@@ -74,7 +74,13 @@ RSPACK_TRACE_LAYER=perfetto RSPACK_TRACE_OUTPUT=perfetto.pftrace rspack dev
 - `RSPACK_PROFILE=OVERVIEW`：默认值，只展示核心的构建流程，生成的 JSON 文件较小
 - `RSPACK_PROFILE=ALL`：包含所有的 trace event，用于较为复杂的分析，生成的 JSON 文件较大
 
-除了预设外，其他字符串都会透传给 [Env Filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#example-syntax)，支持更复杂的过滤策略：
+除了预设外，其他字符串会按逗号分隔解析为过滤指令。支持的指令包括：
+
+- `level`：全局等级（`off`、`error`、`warn`、`info`、`debug` 或 `trace`）
+- `target`：为该模块 target 开启所有等级（前缀匹配）
+- `target=level`：为该模块 target 开启不超过 `level` 的等级（前缀匹配）
+
+当多个指令匹配同一个 target 时，更具体（target 更长）的指令优先。不支持 `tracing-subscriber` 的 `EnvFilter` 中的 span 字段过滤和正则表达式。
 
 ### Tracing level filter
 
@@ -96,7 +102,7 @@ RSPACK_TRACE_LAYER=logger RSPACK_PROFILE=rspack_resolver
 
 ### 混合过滤
 
-EnvFilter 支持混合使用多种过滤条件，实现更复杂的过滤策略：
+过滤器支持混合使用多种过滤条件，实现更复杂的过滤策略：
 
 ```sh
 # 查看 rspack_core crate 里的 WARN level 的日志
