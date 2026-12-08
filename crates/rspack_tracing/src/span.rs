@@ -11,18 +11,76 @@ pub use tracing::span::Id as SpanId;
 
 use crate::{Field, Metadata, subscriber};
 
+/// A span's id and metadata, as tracked on the current-span stack.
 #[derive(Clone)]
 struct SpanInner {
   id: SpanId,
   metadata: Metadata<'static>,
 }
 
+/// A stack entry. A span may be entered more than once; only the first entry
+/// for an id is considered when walking the stack.
+struct ContextId {
+  inner: SpanInner,
+  duplicate: bool,
+}
+
+/// The per-thread stack of entered spans.
+///
+/// This follows `tracing_subscriber::registry::stack::SpanStack`: entering the
+/// same span multiple times pushes duplicate entries, and popping removes the
+/// most recent entry with the given id instead of assuming strict LIFO order.
+#[derive(Default)]
+struct SpanStack {
+  stack: Vec<ContextId>,
+}
+
+impl SpanStack {
+  #[inline]
+  fn push(&mut self, inner: SpanInner) {
+    let duplicate = self.stack.iter().any(|entry| entry.inner.id == inner.id);
+    self.stack.push(ContextId { inner, duplicate });
+  }
+
+  #[inline]
+  fn pop(&mut self, expected_id: &SpanId) -> bool {
+    if let Some((idx, _)) = self
+      .stack
+      .iter()
+      .enumerate()
+      .rev()
+      .find(|(_, entry)| entry.inner.id == *expected_id)
+    {
+      let ContextId {
+        inner: _,
+        duplicate,
+      } = self.stack.remove(idx);
+      return !duplicate;
+    }
+    false
+  }
+
+  #[inline]
+  fn iter(&self) -> impl Iterator<Item = &SpanInner> {
+    self
+      .stack
+      .iter()
+      .rev()
+      .filter_map(|entry| (!entry.duplicate).then_some(&entry.inner))
+  }
+
+  #[inline]
+  fn current(&self) -> Option<&SpanInner> {
+    self.iter().next()
+  }
+}
+
 thread_local! {
-  static CURRENT: RefCell<Vec<SpanInner>> = const { RefCell::new(Vec::new()) };
+  static CURRENT: RefCell<SpanStack> = RefCell::new(SpanStack::default());
 }
 
 pub(crate) fn current_span_id() -> Option<SpanId> {
-  CURRENT.with(|stack| stack.borrow().last().map(|inner| inner.id.clone()))
+  CURRENT.with(|stack| stack.borrow().current().map(|inner| inner.id.clone()))
 }
 
 /// A handle to a span.
@@ -72,10 +130,13 @@ impl Span {
   /// Returns the span that is currently entered on this thread, if any.
   pub fn current() -> Self {
     CURRENT.with(|stack| {
-      stack.borrow().last().map_or_else(Self::none, |inner| Self {
-        inner: Some(inner.clone()),
-        owns: false,
-      })
+      stack
+        .borrow()
+        .current()
+        .map_or_else(Self::none, |inner| Self {
+          inner: Some(inner.clone()),
+          owns: false,
+        })
     })
   }
 
@@ -98,13 +159,26 @@ impl Span {
     self.inner.as_ref().map(|inner| inner.metadata)
   }
 
-  /// Enters this span for the duration of the returned guard.
-  #[inline(never)]
-  pub fn enter(&self) -> Entered<'_> {
+  fn do_enter(&self) {
     if let Some(inner) = &self.inner {
       CURRENT.with(|stack| stack.borrow_mut().push(inner.clone()));
       subscriber::enter(inner.id.clone());
     }
+  }
+
+  fn do_exit(&self) {
+    if let Some(inner) = &self.inner {
+      CURRENT.with(|stack| {
+        stack.borrow_mut().pop(&inner.id);
+      });
+      subscriber::exit(inner.id.clone());
+    }
+  }
+
+  /// Enters this span for the duration of the returned guard.
+  #[inline(never)]
+  pub fn enter(&self) -> Entered<'_> {
+    self.do_enter();
     Entered { span: self }
   }
 
@@ -136,15 +210,7 @@ pub struct Entered<'a> {
 impl Drop for Entered<'_> {
   #[inline(never)]
   fn drop(&mut self) {
-    if let Some(inner) = &self.span.inner {
-      CURRENT.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        if let Some(top) = stack.pop() {
-          debug_assert_eq!(top.id, inner.id, "span guards dropped out of order");
-        }
-      });
-      subscriber::exit(inner.id.clone());
-    }
+    self.span.do_exit();
   }
 }
 
@@ -244,10 +310,7 @@ pub(crate) fn enter_external(id: SpanId, metadata: Metadata<'static>) {
 
 pub(crate) fn exit_external(id: SpanId) {
   CURRENT.with(|stack| {
-    let mut stack = stack.borrow_mut();
-    if let Some(top) = stack.pop() {
-      debug_assert_eq!(top.id, id, "span guards dropped out of order");
-    }
+    stack.borrow_mut().pop(&id);
   });
   subscriber::exit(id);
 }
