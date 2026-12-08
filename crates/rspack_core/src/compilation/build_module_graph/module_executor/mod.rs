@@ -42,11 +42,21 @@ struct ModuleExecutorState {
   executed_runtime_modules: IdentifierDashMap<ExecutedRuntimeModule>,
 }
 
-impl ModuleExecutorState {
+#[derive(Debug, Clone)]
+pub struct ModuleExecutorHandle {
+  event_sender: UnboundedSender<Event>,
+  state: Arc<ModuleExecutorState>,
+  compiler_context: Arc<CompilerContext>,
+}
+
+impl ModuleExecutorHandle {
+  pub fn compiler_context(&self) -> &Arc<CompilerContext> {
+    &self.compiler_context
+  }
+
   #[allow(clippy::too_many_arguments)]
-  async fn import_module(
+  pub async fn import_module(
     &self,
-    event_sender: &UnboundedSender<Event>,
     request: String,
     layer: Option<String>,
     public_path: Option<PublicPath>,
@@ -62,7 +72,8 @@ impl ModuleExecutorState {
       layer,
     };
     let (tx, rx) = oneshot::channel();
-    if event_sender
+    if self
+      .event_sender
       .send(Event::ImportModule(EntryTask {
         meta: meta.clone(),
         origin_module_context,
@@ -87,6 +98,7 @@ impl ModuleExecutorState {
 
     if execute_result.errors.is_empty() && !assets.is_empty() {
       self
+        .state
         .module_assets
         .entry(origin_module_identifier)
         .or_default()
@@ -94,53 +106,17 @@ impl ModuleExecutorState {
     }
 
     for id in new_code_generated_modules {
-      self.code_generated_modules.insert(id);
+      self.state.code_generated_modules.insert(id);
     }
 
     for runtime_module in new_executed_runtime_modules {
       self
+        .state
         .executed_runtime_modules
         .insert(runtime_module.identifier, runtime_module);
     }
 
     Ok(execute_result)
-  }
-}
-
-#[derive(Debug, Clone)]
-pub struct ModuleExecutorHandle {
-  event_sender: UnboundedSender<Event>,
-  state: Arc<ModuleExecutorState>,
-  compiler_context: Arc<CompilerContext>,
-}
-
-impl ModuleExecutorHandle {
-  pub fn compiler_context(&self) -> &Arc<CompilerContext> {
-    &self.compiler_context
-  }
-
-  #[allow(clippy::too_many_arguments)]
-  pub async fn import_module(
-    &self,
-    request: String,
-    layer: Option<String>,
-    public_path: Option<PublicPath>,
-    base_uri: Option<String>,
-    origin_module_context: Option<Context>,
-    origin_module_identifier: Identifier,
-  ) -> Result<ExecuteModuleResult> {
-    self
-      .state
-      .import_module(
-        &self.event_sender,
-        request,
-        layer,
-        public_path,
-        base_uri,
-        origin_module_context,
-        origin_module_identifier,
-      )
-      .await
   }
 }
 
@@ -389,35 +365,5 @@ impl ModuleExecutor {
 
   pub async fn abort(mut self) {
     let _ = self.stop().await;
-  }
-
-  #[allow(clippy::too_many_arguments)]
-  pub async fn import_module(
-    &self,
-    request: String,
-    layer: Option<String>,
-    public_path: Option<PublicPath>,
-    base_uri: Option<String>,
-    origin_module_context: Option<Context>,
-    origin_module_identifier: Identifier,
-  ) -> Result<ExecuteModuleResult> {
-    let Some(sender) = self.event_sender.as_ref() else {
-      return Err(rspack_error::error!(
-        "Module executor stopped before importModule completed"
-      ));
-    };
-
-    self
-      .state
-      .import_module(
-        sender,
-        request,
-        layer,
-        public_path,
-        base_uri,
-        origin_module_context,
-        origin_module_identifier,
-      )
-      .await
   }
 }

@@ -791,7 +791,14 @@ impl JsCompilation {
         let module_executor = compilation
           .module_executor
           .as_ref()
-          .expect("should have module executor");
+          .expect("should have module executor")
+          .handle(compilation.compiler_context.clone())
+          .ok_or_else(|| {
+            CallbackError::from_diagnostic(
+              rspack_error::error!("Module executor stopped before importModule completed"),
+              false,
+            )
+          })?;
         let res = module_executor
           .import_module(
             request,
