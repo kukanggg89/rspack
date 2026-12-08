@@ -1,6 +1,6 @@
 use std::{
   collections::{VecDeque, hash_map::Entry},
-  sync::Arc,
+  sync::{Arc, OnceLock},
 };
 
 use rayon::prelude::*;
@@ -8,8 +8,8 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AsyncDependenciesBlockIdentifier, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
+  DependencyId, DependencyType, ExportProvided, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
+  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
   ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
   get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
@@ -17,8 +17,9 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::queue::Queue;
+use rspack_util::{fx_hash::FxDashMap, queue::Queue};
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
 type ProcessBlockTask = (ModuleOrAsyncDependenciesBlock, SharedRuntimeSpec, bool);
@@ -30,6 +31,8 @@ type NestedTask = (
   ExportsInfo,
   Vec<ReferencedExport>,
 );
+type UsedNamespaces =
+  OnceLock<FxDashMap<(ExportsInfo, Option<SmallVec<[&'static str; 1]>>), usize>>;
 
 struct ModuleTasks {
   blocks: Vec<ProcessBlockTask>,
@@ -56,6 +59,7 @@ pub struct FlagDependencyUsagePluginProxy<'a> {
   build_module_graph_artifact: &'a mut BuildModuleGraphArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
   exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
+  used_namespaces: UsedNamespaces,
 }
 
 #[allow(unused)]
@@ -72,6 +76,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       build_module_graph_artifact,
       exports_info_artifact,
       exports_info_module_map: HashMap::default(),
+      used_namespaces: UsedNamespaces::default(),
     }
   }
 
@@ -218,10 +223,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             let module = mg
               .module_by_identifier(&module_id)
               .expect("should have module");
-            let is_exports_type_unset = matches!(
-              module.build_meta().exports_type(),
-              BuildMetaExportsType::Unset
-            );
+            let exports_type = module.build_meta().exports_type();
+            let used_namespaces =
+              (exports_type == BuildMetaExportsType::Namespace).then_some(&self.used_namespaces);
             let is_side_effect_free =
               module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
 
@@ -229,12 +233,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             for (runtime, force_side_effects, exports) in tasks {
               let module_res = process_referenced_module_without_nested(
                 module_id,
-                is_exports_type_unset,
+                exports_type == BuildMetaExportsType::Unset,
                 is_side_effect_free,
                 &mut exports_info,
                 exports,
                 runtime,
                 force_side_effects,
+                used_namespaces,
               );
               res.extend(module_res);
             }
@@ -434,6 +439,8 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let module = module_graph
       .module_by_identifier(&module_id)
       .expect("should have module");
+    let used_namespaces = (module.build_meta().exports_type() == BuildMetaExportsType::Namespace)
+      .then_some(&self.used_namespaces);
     if !used_exports.is_empty() {
       let need_insert = matches!(
         module.build_meta().exports_type(),
@@ -460,11 +467,11 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         let ns_access = used_export_info.ns_access();
         let used_exports = used_export_info.name;
         if used_exports.is_empty() {
-          let flag = mgm_exports_info
-            .as_data_mut(self.exports_info_artifact)
-            .set_used_in_unknown_way(runtime.as_deref());
-
-          if flag {
+          if mark_namespace_used(
+            mgm_exports_info.as_data_mut(self.exports_info_artifact),
+            runtime.as_deref(),
+            used_namespaces,
+          ) {
             queue.push((
               ModuleOrAsyncDependenciesBlock::Module(module_id),
               runtime.clone(),
@@ -770,6 +777,7 @@ fn get_dependency_referenced_exports(
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_referenced_module_without_nested(
   module_id: ModuleIdentifier,
   is_exports_type_unset: bool,
@@ -778,6 +786,7 @@ fn process_referenced_module_without_nested(
   used_exports: Vec<ReferencedExport>,
   runtime: SharedRuntimeSpec,
   force_side_effects: bool,
+  used_namespaces: Option<&UsedNamespaces>,
 ) -> Vec<ProcessBlockTask> {
   let mut queue = vec![];
   if !used_exports.is_empty() {
@@ -799,9 +808,7 @@ fn process_referenced_module_without_nested(
       let ns_access = used_export_info.ns_access();
       let used_exports = used_export_info.name;
       if used_exports.is_empty() {
-        let flag = exports_info.set_used_in_unknown_way(runtime.as_deref());
-
-        if flag {
+        if mark_namespace_used(exports_info, runtime.as_deref(), used_namespaces) {
           queue.push((
             ModuleOrAsyncDependenciesBlock::Module(module_id),
             runtime.clone(),
@@ -855,4 +862,38 @@ fn process_referenced_module_without_nested(
     }
   }
   queue
+}
+
+fn mark_namespace_used(
+  exports_info: &mut ExportsInfoData,
+  runtime: Option<&RuntimeSpec>,
+  used_namespaces: Option<&UsedNamespaces>,
+) -> bool {
+  if let Some(used_namespaces) = used_namespaces
+    && matches!(
+      exports_info.other_exports_info().provided(),
+      Some(ExportProvided::NotProvided)
+    )
+    && !runtime.is_some_and(|runtime| runtime.is_empty())
+  {
+    // Use the actual members here because the compact runtime key joins names.
+    let runtime = runtime.map(|runtime| {
+      let mut members = runtime
+        .iter()
+        .map(|member| member.as_str())
+        .collect::<SmallVec<[_; 1]>>();
+      members.sort_unstable();
+      members
+    });
+    // Named references can add exports between two namespace marks.
+    let export_count = exports_info.exports().len();
+    if used_namespaces
+      .get_or_init(FxDashMap::default)
+      .insert((exports_info.id(), runtime), export_count)
+      == Some(export_count)
+    {
+      return false;
+    }
+  }
+  exports_info.set_used_in_unknown_way(runtime)
 }
