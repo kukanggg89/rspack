@@ -611,6 +611,8 @@ export declare function externalModuleGetUserRequest(module: Module): string
 
 export declare function formatDiagnostic(diagnostic: JsDiagnostic): ExternalObject<'Diagnostic'>
 
+export declare function importModule(handle: ExternalObject<'ModuleExecutorHandle'>, request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void): void
+
 export interface JsAddingRuntimeModule {
   name: string
   generator: () => String
@@ -961,7 +963,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
-  importModule?: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void
+  moduleExecutor?: ExternalObject<'ModuleExecutorHandle'>
 }
 
 export interface JsLoaderRunRequest {

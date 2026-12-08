@@ -10,6 +10,7 @@
 import querystring from 'node:querystring';
 import {
   formatDiagnostic,
+  importModule as importModuleNative,
   type JsLoaderDescriptor,
   type JsLoaderItemState,
   type JsLoaderRunEffects,
@@ -439,11 +440,12 @@ export async function runLoaders(
       };
     }
     const invokeImportModule = (cb: (err?: Error, res?: any) => void) => {
-      if (!inputs.importModule) {
+      if (!inputs.moduleExecutor) {
         cb(new Error('Module executor is not available for this loader run'));
         return;
       }
-      inputs.importModule(
+      importModuleNative(
+        inputs.moduleExecutor,
         request,
         options.layer,
         options.publicPath,

@@ -1136,6 +1136,17 @@ impl ToNapiValue for JsCompilationWrapper {
 }
 
 #[napi(object)]
+pub struct JsExecuteModuleResult {
+  pub file_dependencies: Vec<String>,
+  pub context_dependencies: Vec<String>,
+  pub build_dependencies: Vec<String>,
+  pub missing_dependencies: Vec<String>,
+  pub cacheable: bool,
+  pub id: u32,
+  pub errors: Vec<RspackError>,
+}
+
+#[napi(object)]
 #[derive(Clone, Debug)]
 pub struct JsBuildTimeExecutionOption {
   pub public_path: Option<String>,
