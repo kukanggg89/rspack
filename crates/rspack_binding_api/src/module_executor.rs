@@ -1,12 +1,13 @@
-use napi::{Env, bindgen_prelude::*};
+use napi::{Env, JsValue, bindgen_prelude::*};
 use napi_derive::napi;
 use rspack_core::{ModuleExecutorHandle, ModuleIdentifier};
 use rspack_tasks::within_compiler_context;
 
 use crate::{
   compilation::JsExecuteModuleResult,
+  compiler_scoped_tsfn::CompilerScopedTsFnManager,
   error::{ErrorCode, RspackError},
-  filename::{UnscopedJsFilename, public_path_from_unscoped_filename},
+  filename::JsFilename,
   utils::{CallbackError, callbackify},
 };
 
@@ -14,17 +15,26 @@ use crate::{
 #[napi(
   ts_args_type = "handle: ExternalObject<'ModuleExecutorHandle'>, request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void"
 )]
-pub fn import_module(
+pub fn import_module<'a>(
+  env: &'a Env,
   handle: &External<ModuleExecutorHandle>,
   request: String,
   layer: Option<String>,
-  public_path: Option<UnscopedJsFilename>,
+  public_path: Option<Unknown<'a>>,
   base_uri: Option<String>,
   original_module: String,
   original_module_context: Option<String>,
   callback: Function<'static>,
 ) -> Result<(), ErrorCode> {
-  let public_path = public_path.map(public_path_from_unscoped_filename);
+  let (tsfn_manager, public_path) = if let Some(public_path) = public_path {
+    let tsfn_manager = CompilerScopedTsFnManager::new();
+    let public_path = tsfn_manager
+      .scope(|| unsafe { JsFilename::from_napi_value(env.raw(), public_path.raw()) })
+      .map_err(|err| napi::Error::new(err.status.into(), err.reason))?;
+    (Some(tsfn_manager), Some(public_path.into()))
+  } else {
+    (None, None)
+  };
   let handle = (**handle).clone();
   let compiler_context = handle.compiler_context().clone();
   callbackify(
@@ -74,6 +84,8 @@ pub fn import_module(
       };
       Ok(js_result)
     }),
-    None::<fn(&Env, &mut _)>,
+    Some(move |_: &Env, _: &mut _| {
+      drop(tsfn_manager);
+    }),
   )
 }
