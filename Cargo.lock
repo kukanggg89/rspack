@@ -4083,8 +4083,6 @@ dependencies = [
  "slotmap",
  "swc_core",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "tracy-client",
  "ustr-fxhash",
 ]
@@ -4268,6 +4266,7 @@ dependencies = [
  "rspack_sources",
  "rspack_storage",
  "rspack_tasks",
+ "rspack_tracing",
  "rspack_util",
  "rspack_workspace",
  "rustc-hash",
@@ -4285,7 +4284,6 @@ dependencies = [
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
- "tracing",
  "urlencoding",
  "ustr-fxhash",
 ]
@@ -4328,10 +4326,10 @@ dependencies = [
  "pnp",
  "rspack_error",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4363,7 +4361,7 @@ dependencies = [
  "async-trait",
  "rspack_error",
  "rspack_macros",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4381,11 +4379,11 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simd-json",
- "tracing",
  "xxhash-rust",
 ]
 
@@ -4441,10 +4439,10 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
+ "rspack_tracing",
  "serde",
  "serde_json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4457,7 +4455,7 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4470,7 +4468,7 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4491,12 +4489,12 @@ dependencies = [
  "rspack_regex",
  "rspack_resolver",
  "rspack_sources",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simdutf8",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4520,6 +4518,7 @@ dependencies = [
  "rspack_paths",
  "rspack_swc_plugin_import",
  "rspack_swc_plugin_ts_collector",
+ "rspack_tracing",
  "rspack_util",
  "rspack_workspace",
  "rustc-hash",
@@ -4532,7 +4531,6 @@ dependencies = [
  "swc_config",
  "swc_core",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4582,9 +4580,9 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_macros",
+ "rspack_tracing",
  "rspack_util",
  "tokio",
- "tracing",
  "trybuild",
 ]
 
@@ -4617,7 +4615,7 @@ dependencies = [
  "napi-derive",
  "rspack_binding_api",
  "rspack_binding_build",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4655,8 +4653,8 @@ dependencies = [
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
  "urlencoding",
 ]
 
@@ -4670,8 +4668,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
@@ -4684,8 +4682,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -4701,8 +4699,8 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_regex",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -4721,10 +4719,10 @@ dependencies = [
  "rspack_hook",
  "rspack_parallel",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "sugar_path",
- "tracing",
 ]
 
 [[package]]
@@ -4750,11 +4748,11 @@ dependencies = [
  "rspack_parallel",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "smol_str",
- "tracing",
  "urlencoding",
 ]
 
@@ -4769,8 +4767,8 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_regex",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -4793,10 +4791,10 @@ dependencies = [
  "rspack_parallel",
  "rspack_paths",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "sugar_path",
- "tracing",
  "url",
 ]
 
@@ -4814,12 +4812,12 @@ dependencies = [
  "rspack_intern",
  "rspack_paths",
  "rspack_plugin_externals",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde",
  "serde_json",
  "simd-json",
- "tracing",
 ]
 
 [[package]]
@@ -4832,8 +4830,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
@@ -4843,8 +4841,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -4854,7 +4852,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4878,11 +4876,11 @@ dependencies = [
  "rspack_plugin_rslib",
  "rspack_plugin_runtime",
  "rspack_plugin_split_chunks",
+ "rspack_tracing",
  "rspack_util",
  "serde_json",
  "sugar_path",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4894,7 +4892,7 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -4913,11 +4911,11 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde",
  "serde_json",
- "tracing",
  "ustr-fxhash",
 ]
 
@@ -4936,11 +4934,11 @@ dependencies = [
  "rspack_plugin_css",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "smol_str",
- "tracing",
 ]
 
 [[package]]
@@ -4961,6 +4959,7 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "serde",
  "serde_json",
@@ -4972,7 +4971,6 @@ dependencies = [
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
- "tracing",
  "url",
  "urlencoding",
 ]
@@ -4987,7 +4985,7 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_regex",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -5022,6 +5020,7 @@ dependencies = [
  "rspack_parallel",
  "rspack_paths",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
@@ -5033,7 +5032,6 @@ dependencies = [
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
- "tracing",
  "url",
 ]
 
@@ -5065,10 +5063,10 @@ dependencies = [
  "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "simd-json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5085,9 +5083,9 @@ dependencies = [
  "rspack_plugin_javascript",
  "rspack_plugin_remove_duplicate_modules",
  "rspack_plugin_split_chunks",
+ "rspack_tracing",
  "rspack_util",
  "simd-json",
- "tracing",
 ]
 
 [[package]]
@@ -5102,8 +5100,8 @@ dependencies = [
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
@@ -5113,8 +5111,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5125,8 +5123,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5148,13 +5146,13 @@ dependencies = [
  "rspack_loader_runner",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde",
  "serde_json",
  "simd-json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5168,8 +5166,8 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5183,8 +5181,8 @@ dependencies = [
  "rspack_hook",
  "rspack_paths",
  "rspack_regex",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5194,7 +5192,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -5207,8 +5205,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5226,9 +5224,9 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_parallel",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5240,8 +5238,8 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
@@ -5251,7 +5249,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -5278,13 +5276,13 @@ dependencies = [
  "rspack_intern",
  "rspack_loader_runner",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde",
  "simd-json",
  "swc_core",
  "tokio",
- "tracing",
  "urlencoding",
 ]
 
@@ -5304,10 +5302,10 @@ dependencies = [
  "rspack_plugin_devtool",
  "rspack_plugin_javascript",
  "rspack_plugin_json",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5329,13 +5327,13 @@ dependencies = [
  "rspack_plugin_asset",
  "rspack_plugin_externals",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simd-json",
  "swc_core",
  "swc_next_ecma_ast",
- "tracing",
 ]
 
 [[package]]
@@ -5352,10 +5350,10 @@ dependencies = [
  "rspack_intern",
  "rspack_plugin_javascript",
  "rspack_resolver",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "swc_next_ecma_ast",
- "tracing",
 ]
 
 [[package]]
@@ -5376,10 +5374,10 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
- "tracing",
 ]
 
 [[package]]
@@ -5390,7 +5388,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -5408,12 +5406,12 @@ dependencies = [
  "rspack_fs",
  "rspack_hook",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "url",
  "urlencoding",
 ]
@@ -5428,9 +5426,9 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_parallel",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -5451,11 +5449,11 @@ dependencies = [
  "rspack_hook",
  "rspack_parallel",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "smallvec",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5481,12 +5479,12 @@ dependencies = [
  "rspack_plugin_html",
  "rspack_plugin_real_content_hash",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "url",
  "urlencoding",
 ]
@@ -5506,12 +5504,12 @@ dependencies = [
  "rspack_javascript_compiler",
  "rspack_plugin_javascript",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "simd-json",
  "swc_config",
  "swc_core",
  "swc_ecma_minifier",
- "tracing",
 ]
 
 [[package]]
@@ -5527,8 +5525,8 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_intern",
+ "rspack_tracing",
  "rspack_util",
- "tracing",
  "wasmparser",
 ]
 
@@ -5539,7 +5537,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
@@ -5578,6 +5576,7 @@ dependencies = [
  "regex",
  "rspack-allocative",
  "rspack_paths",
+ "rspack_tracing",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -5585,7 +5584,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "vfs",
 ]
 
@@ -5674,11 +5672,9 @@ dependencies = [
 name = "rspack_tracing"
 version = "0.103.6"
 dependencies = [
- "chrono",
- "rspack_tracing_perfetto",
- "rustc-hash",
- "serde_json",
- "simd-json",
+ "pin-project-lite",
+ "rspack_macros",
+ "tracing",
  "tracing-subscriber",
 ]
 
@@ -5690,9 +5686,8 @@ dependencies = [
  "micromegas-perfetto",
  "prost",
  "rspack-allocative",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -5746,10 +5741,10 @@ dependencies = [
  "rspack_error",
  "rspack_paths",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -8074,16 +8069,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing-serde"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "704b1aeb7be0d0a84fc9828cae51dab5970fee5088f83d1dd7ee6f6246fc6ff1"
-dependencies = [
- "serde",
- "tracing-core",
-]
-
-[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8093,15 +8078,12 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
- "serde",
- "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
- "tracing-serde",
 ]
 
 [[package]]

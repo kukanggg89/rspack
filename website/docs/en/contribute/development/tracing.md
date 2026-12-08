@@ -4,7 +4,7 @@ description: 'tracing is used to record the internal processes of Rspack compila
 
 # Tracing
 
-[`tracing`](https://crates.io/crates/tracing) is used to record the internal processes of Rspack compilation, which can be used for performance analysis as well as narrow down the location of a bug.
+[`tracing`](https://crates.io/crates/tracing)-style instrumentation is used to record the internal processes of Rspack compilation, which can be used for performance analysis as well as narrow down the location of a bug. Rspack's macros and logger/perfetto backends use a lightweight subscriber interface in the `rspack_tracing` crate; a bridge layer forwards events emitted by external crates through the real `tracing` dispatcher into the same subscriber.
 
 ## Enabling tracing
 

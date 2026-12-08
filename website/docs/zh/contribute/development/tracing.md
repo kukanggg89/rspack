@@ -4,7 +4,7 @@ description: '介绍 Rspack 中 Tracing 的使用方式'
 
 # 编译追踪 \{#tracing}
 
-[`tracing`](https://crates.io/crates/tracing) 用于记录 Rspack 内部的编译流程，既可用于性能分析，也可用于定位 Bug。
+[`tracing`](https://crates.io/crates/tracing) 风格的埋点用于记录 Rspack 内部的编译流程，既可用于性能分析，也可用于定位 Bug。Rspack 的宏和 logger/perfetto 后端使用 `rspack_tracing` crate 中的轻量级 subscriber 接口；同时通过一个 bridge layer 把外部 crate 经真实 `tracing` dispatcher 发出的事件转发到同一个 subscriber。
 
 ## 开启 Tracing
 
