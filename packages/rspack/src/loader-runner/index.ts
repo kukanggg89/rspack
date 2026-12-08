@@ -438,28 +438,27 @@ export async function runLoaders(
         }
       };
     }
+    const invokeImportModule = (cb: (err?: Error, res?: any) => void) => {
+      if (!inputs.importModule) {
+        cb(new Error('Module executor is not available for this loader run'));
+        return;
+      }
+      inputs.importModule(
+        request,
+        options.layer,
+        options.publicPath,
+        options.baseUri,
+        context._module.identifier(),
+        loaderContext.context,
+        cb,
+      );
+    };
     if (!callback) {
       return new Promise((resolve, reject) => {
-        compiler
-          ._lastCompilation!.__internal_getInner()
-          .importModule(
-            request,
-            options.layer,
-            options.publicPath,
-            options.baseUri,
-            context._module.identifier(),
-            loaderContext.context,
-            finalCallback(reject, resolve),
-          );
+        invokeImportModule(finalCallback(reject, resolve));
       });
     }
-    return compiler._lastCompilation!.__internal_getInner().importModule(
-      request,
-      options.layer,
-      options.publicPath,
-      options.baseUri,
-      context._module.identifier(),
-      loaderContext.context,
+    invokeImportModule(
       finalCallback(
         (err) => callback(err),
         (res) => callback(undefined, res),

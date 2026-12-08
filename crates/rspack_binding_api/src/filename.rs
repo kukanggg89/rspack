@@ -15,6 +15,14 @@ use crate::{
 type FilenameValue =
   Either<String, ThreadsafeFunction<FnArgs<(JsPathData, Option<AssetInfo>)>, String>>;
 
+pub(crate) type UnscopedJsFilename = Either<
+  String,
+  rspack_napi::threadsafe_function::ThreadsafeFunction<
+    FnArgs<(JsPathData, Option<AssetInfo>)>,
+    String,
+  >,
+>;
+
 /// A js filename value. Either a string or a function
 #[derive(Debug)]
 pub struct JsFilename {
@@ -69,6 +77,18 @@ impl From<JsFilename> for PublicPath {
         },
       ))) as Arc<dyn FilenameFn>)),
     }
+  }
+}
+
+pub(crate) fn public_path_from_unscoped_filename(value: UnscopedJsFilename) -> PublicPath {
+  match value {
+    Either::A(template) => template.into(),
+    Either::B(f) => PublicPath::Filename(Filename::from(Arc::new(ThreadSafeFilenameFn(Arc::new(
+      move |path_data, asset_info| {
+        let f = f.clone();
+        Box::pin(async move { f.call_with_sync((path_data, asset_info).into()).await })
+      },
+    ))) as Arc<dyn FilenameFn>)),
   }
 }
 

@@ -273,7 +273,6 @@ export declare class JsCompilation {
    * Using async and mutable reference to `Compilation` at the same time would likely to cause data races.
    */
   rebuildModule(module_identifiers: string[], callback: (...args: any[]) => any): void
-  importModule(request: string, layer: string | undefined, public_path: JsFilename | undefined, base_uri: string | undefined, original_module: string, original_module_context: string | undefined | null, callback: (...args: any[]) => any): void
   get entries(): JsEntries
   addRuntimeModule(chunk: Chunk, runtimeModule: JsAddingRuntimeModule): void
   get moduleGraph(): JsModuleGraph
@@ -962,6 +961,7 @@ export interface JsLoaderRunInputs {
   loaderState: Readonly<JsLoaderState>
   loaderChainStart: number
   loaderChainEnd: number
+  importModule?: (request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void
 }
 
 export interface JsLoaderRunRequest {

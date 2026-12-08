@@ -11,6 +11,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   error::{JsRspackDiagnostic, RspackError},
   module::ModuleObject,
+  module_executor::JsImportModule,
 };
 
 #[napi(object, object_from_js = false)]
@@ -186,6 +187,10 @@ pub struct JsLoaderRunInputs {
   pub loader_state: JsLoaderState,
   pub loader_chain_start: u32,
   pub loader_chain_end: u32,
+  #[napi(
+    ts_type = "(request: string, layer: string | undefined, publicPath: JsFilename | undefined, baseUri: string | undefined, originalModule: string, originalModuleContext: string | undefined | null, callback: (err?: Error, res?: JsExecuteModuleResult) => void) => void"
+  )]
+  pub import_module: Option<JsImportModule>,
 }
 
 #[napi(object)]
@@ -251,6 +256,7 @@ impl TryFrom<&mut LoaderContext<RunnerContext>> for JsLoaderRunRequest {
         loader_state: cx.state().into(),
         loader_chain_start: execution_span.start as u32,
         loader_chain_end: execution_span.end as u32,
+        import_module: cx.context.module_executor.clone().map(JsImportModule::new),
       },
       state: JsLoaderRunState {
         content,
