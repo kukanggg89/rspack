@@ -15,7 +15,7 @@ use idl_helpers::{DebugAnnotations, create_event, create_track_descriptor, uniqu
 pub use micromegas_perfetto::protos::{self as idl};
 pub use prost;
 use prost::Message;
-use tracing::{Event, Field, Fields, Metadata, SpanId, Subscriber, TraceEvent, Tracer, Visit};
+use tracing::{Event, Field, Metadata, SpanId, Subscriber, TraceEvent, Tracer, Visit};
 
 use crate::idl_helpers::create_scope_sliced_packet;
 
@@ -98,7 +98,7 @@ impl PerfettoLayer {
 }
 
 impl Subscriber for PerfettoLayer {
-  fn event(&self, event: &mut Event<'_, '_>, parent: Option<SpanId>) {
+  fn event(&self, event: &Event<'_>, parent: Option<SpanId>) {
     let enabled = self.config.filter.is_none_or(|filter| {
       let mut visitor = PerfettoVisitor::new(filter);
       event.record(&mut visitor);
@@ -178,12 +178,12 @@ impl Subscriber for PerfettoLayer {
     &self,
     id: SpanId,
     metadata: &Metadata<'static>,
-    fields: &mut Fields<'_>,
+    fields: &[Field<'_>],
     parent: Option<SpanId>,
   ) {
     let enabled = self.config.filter.is_none_or(|filter| {
       let mut visitor = PerfettoVisitor::new(filter);
-      fields(&mut visitor);
+      record_fields(fields, &mut visitor);
       visitor.perfetto
     });
 
@@ -193,7 +193,7 @@ impl Subscriber for PerfettoLayer {
 
     let mut debug_annotations = DebugAnnotations::default();
     if self.config.debug_annotations {
-      fields(&mut debug_annotations);
+      record_fields(fields, &mut debug_annotations);
     }
 
     let mut packet: idl::TracePacket = idl::TracePacket::default();
@@ -209,7 +209,7 @@ impl Subscriber for PerfettoLayer {
       user_track_name: &mut user_track_name,
       user_process_name: &mut user_process_name,
     };
-    fields(&mut visitor);
+    record_fields(fields, &mut visitor);
 
     let (custom_scope_packet, process_uuid) = create_scope_sliced_packet(
       user_process_name.unwrap_or_else(|| DEFAULT_PROCESS_NAME.to_string()),
@@ -294,6 +294,12 @@ impl Subscriber for PerfettoLayer {
   }
 }
 
+fn record_fields(fields: &[Field<'_>], visitor: &mut dyn Visit) {
+  for field in fields {
+    field.record(visitor);
+  }
+}
+
 struct SequenceId(u64);
 
 impl SequenceId {
@@ -312,16 +318,21 @@ struct TrackNameVisitor<'a> {
 }
 
 impl Visit for TrackNameVisitor<'_> {
-  fn record_debug(&mut self, _field: &Field, _value: &dyn std::fmt::Debug) {}
-
-  fn record_str(&mut self, field: &Field, value: &str) {
-    if field.name() == "perfetto.track_name" {
+  fn record_str(&mut self, field: &'static str, value: &str) {
+    if field == "perfetto.track_name" {
       *self.user_track_name = Some(value.to_string());
     }
-    if field.name() == "perfetto.process_name" {
+    if field == "perfetto.process_name" {
       *self.user_process_name = Some(value.to_string());
     }
   }
+
+  fn record_i64(&mut self, _field: &'static str, _value: i64) {}
+  fn record_u64(&mut self, _field: &'static str, _value: u64) {}
+  fn record_f64(&mut self, _field: &'static str, _value: f64) {}
+  fn record_bool(&mut self, _field: &'static str, _value: bool) {}
+  fn record_debug(&mut self, _field: &'static str, _value: &dyn std::fmt::Debug) {}
+  fn record_display(&mut self, _field: &'static str, _value: std::fmt::Arguments<'_>) {}
 }
 
 struct PerfettoVisitor {
@@ -337,30 +348,33 @@ impl PerfettoVisitor {
     }
   }
 
-  fn check(&mut self, field: &Field) {
-    if (self.filter)(field.name()) {
+  fn check(&mut self, field: &'static str) {
+    if (self.filter)(field) {
       self.perfetto = true;
     }
   }
 }
 
 impl Visit for PerfettoVisitor {
-  fn record_debug(&mut self, field: &Field, _value: &dyn std::fmt::Debug) {
+  fn record_str(&mut self, field: &'static str, _value: &str) {
     self.check(field);
   }
-  fn record_str(&mut self, field: &Field, _value: &str) {
+  fn record_i64(&mut self, field: &'static str, _value: i64) {
     self.check(field);
   }
-  fn record_i64(&mut self, field: &Field, _value: i64) {
+  fn record_u64(&mut self, field: &'static str, _value: u64) {
     self.check(field);
   }
-  fn record_u64(&mut self, field: &Field, _value: u64) {
+  fn record_f64(&mut self, field: &'static str, _value: f64) {
     self.check(field);
   }
-  fn record_f64(&mut self, field: &Field, _value: f64) {
+  fn record_bool(&mut self, field: &'static str, _value: bool) {
     self.check(field);
   }
-  fn record_bool(&mut self, field: &Field, _value: bool) {
+  fn record_debug(&mut self, field: &'static str, _value: &dyn std::fmt::Debug) {
+    self.check(field);
+  }
+  fn record_display(&mut self, field: &'static str, _value: std::fmt::Arguments<'_>) {
     self.check(field);
   }
 }
@@ -373,21 +387,17 @@ struct Config {
 
 macro_rules! impl_record {
   ($method:ident, $type:ty, $value_variant:ident) => {
-    fn $method(&mut self, field: &Field, value: $type) {
+    fn $method(&mut self, field: &'static str, value: $type) {
       let mut annotation = idl::DebugAnnotation::default();
-      annotation.name_field = Some(idl::debug_annotation::NameField::Name(
-        field.name().to_string(),
-      ));
+      annotation.name_field = Some(idl::debug_annotation::NameField::Name(field.to_string()));
       annotation.value = Some(idl::debug_annotation::Value::$value_variant(value.into()));
       self.annotations.push(annotation);
     }
   };
   ($method:ident, $type:ty, $value_variant:ident, $conversion:expr) => {
-    fn $method(&mut self, field: &Field, value: $type) {
+    fn $method(&mut self, field: &'static str, value: $type) {
       let mut annotation = idl::DebugAnnotation::default();
-      annotation.name_field = Some(idl::debug_annotation::NameField::Name(
-        field.name().to_string(),
-      ));
+      annotation.name_field = Some(idl::debug_annotation::NameField::Name(field.to_string()));
       annotation.value = Some(idl::debug_annotation::Value::$value_variant($conversion(
         value,
       )));
@@ -403,14 +413,21 @@ impl Visit for DebugAnnotations {
   impl_record!(record_i64, i64, IntValue);
   impl_record!(record_u64, u64, IntValue, |v: u64| v as i64);
 
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &'static str, value: &dyn std::fmt::Debug) {
     let annotation = idl::DebugAnnotation {
-      name_field: Some(idl::debug_annotation::NameField::Name(
-        field.name().to_string(),
-      )),
+      name_field: Some(idl::debug_annotation::NameField::Name(field.to_string())),
       value: Some(idl::debug_annotation::Value::StringValue(format!(
         "{value:?}"
       ))),
+      ..Default::default()
+    };
+    self.annotations.push(annotation);
+  }
+
+  fn record_display(&mut self, field: &'static str, value: std::fmt::Arguments<'_>) {
+    let annotation = idl::DebugAnnotation {
+      name_field: Some(idl::debug_annotation::NameField::Name(field.to_string())),
+      value: Some(idl::debug_annotation::Value::StringValue(value.to_string())),
       ..Default::default()
     };
     self.annotations.push(annotation);

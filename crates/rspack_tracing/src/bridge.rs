@@ -1,14 +1,101 @@
+use std::fmt;
+
 use tracing::{
-  Event as TracingEvent, Id as TracingId, Subscriber as TracingSubscriber, field::Visit,
+  Event as TracingEvent, Id as TracingId, Subscriber as TracingSubscriber,
+  field::{Field as TracingField, Visit as TracingVisit},
   span::Attributes,
 };
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
-use crate::{Metadata, Span, SpanId, subscriber};
+use crate::{Field, Metadata, Span, SpanId, Value, Visit, subscriber};
 
 /// A `tracing_subscriber` layer that forwards events and spans emitted by
 /// external crates into Rspack's lightweight subscriber interface.
 pub(crate) struct BridgeLayer;
+
+#[derive(Default)]
+struct FieldCollector {
+  fields: Vec<OwnedField>,
+}
+
+struct OwnedField {
+  name: &'static str,
+  value: OwnedValue,
+}
+
+enum OwnedValue {
+  Str(String),
+  I64(i64),
+  U64(u64),
+  F64(f64),
+  Bool(bool),
+}
+
+impl Value for OwnedValue {
+  fn record(&self, field: &'static str, visitor: &mut dyn Visit) {
+    match self {
+      Self::Str(value) => visitor.record_str(field, value),
+      Self::I64(value) => visitor.record_i64(field, *value),
+      Self::U64(value) => visitor.record_u64(field, *value),
+      Self::F64(value) => visitor.record_f64(field, *value),
+      Self::Bool(value) => visitor.record_bool(field, *value),
+    }
+  }
+}
+
+impl FieldCollector {
+  fn fields(&self) -> Vec<Field<'_>> {
+    self
+      .fields
+      .iter()
+      .map(|field| Field::new(field.name, &field.value))
+      .collect()
+  }
+}
+
+impl TracingVisit for FieldCollector {
+  fn record_debug(&mut self, field: &TracingField, value: &dyn fmt::Debug) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::Str(format!("{value:?}")),
+    });
+  }
+
+  fn record_str(&mut self, field: &TracingField, value: &str) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::Str(value.to_owned()),
+    });
+  }
+
+  fn record_i64(&mut self, field: &TracingField, value: i64) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::I64(value),
+    });
+  }
+
+  fn record_u64(&mut self, field: &TracingField, value: u64) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::U64(value),
+    });
+  }
+
+  fn record_f64(&mut self, field: &TracingField, value: f64) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::F64(value),
+    });
+  }
+
+  fn record_bool(&mut self, field: &TracingField, value: bool) {
+    self.fields.push(OwnedField {
+      name: field.name(),
+      value: OwnedValue::Bool(value),
+    });
+  }
+}
 
 fn span_id<S>(ctx: &Context<'_, S>, id: &TracingId) -> Option<SpanId>
 where
@@ -51,21 +138,26 @@ where
 
   fn on_event(&self, event: &TracingEvent<'_>, ctx: Context<'_, S>) {
     let metadata = event.metadata();
+    let mut collector = FieldCollector::default();
+    event.record(&mut collector);
+    let fields = collector.fields();
     let parent = ctx.current_span().id().and_then(|id| span_id(&ctx, id));
-    let mut fields = |visitor: &mut dyn Visit| event.record(visitor);
     subscriber::dispatch_event(
       metadata.name(),
       metadata.target(),
       *metadata.level(),
       metadata.file().unwrap_or(""),
       metadata.line().unwrap_or(0),
-      &mut fields,
+      &fields,
       parent,
     );
   }
 
   fn on_new_span(&self, attrs: &Attributes<'_>, id: &TracingId, ctx: Context<'_, S>) {
     let metadata = attrs.metadata();
+    let mut collector = FieldCollector::default();
+    attrs.record(&mut collector);
+    let fields = collector.fields();
     let parent = if attrs.is_root() {
       None
     } else if attrs.is_contextual() {
@@ -73,14 +165,13 @@ where
     } else {
       attrs.parent().and_then(|id| span_id(&ctx, id))
     };
-    let mut fields = |visitor: &mut dyn Visit| attrs.record(visitor);
     let span = subscriber::new_span(
       metadata.name(),
       metadata.target(),
       *metadata.level(),
       metadata.file().unwrap_or(""),
       metadata.line().unwrap_or(0),
-      &mut fields,
+      &fields,
       parent,
     );
     if span.id().is_some()

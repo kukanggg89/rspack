@@ -9,7 +9,7 @@ use std::{
 
 pub use tracing::span::Id as SpanId;
 
-use crate::{Fields, Metadata, subscriber};
+use crate::{Field, Metadata, subscriber};
 
 #[derive(Clone)]
 struct SpanInner {
@@ -65,7 +65,7 @@ impl Span {
   }
 
   /// Creates a span if the callsite is enabled.
-  pub fn new(metadata: &Metadata<'static>, fields: &mut Fields<'_>) -> Self {
+  pub fn new(metadata: &Metadata<'static>, fields: &[Field<'_>]) -> Self {
     subscriber::new_span_from_metadata(metadata, fields, None)
   }
 

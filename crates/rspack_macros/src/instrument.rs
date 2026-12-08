@@ -217,8 +217,7 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
     .map(|field| field.name.split('.').next().unwrap_or(&field.name))
     .collect();
 
-  let mut field_names = Vec::new();
-  let mut field_values = Vec::new();
+  let mut field_tokens = Vec::new();
   if !args.skip_all {
     for arg in &input.sig.inputs {
       let FnArg::Typed(pat_type) = arg else {
@@ -240,9 +239,11 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
         continue;
       }
       let field_name = LitStr::new(&ident_name, ident.span());
-      field_names.push(quote_spanned! {ident.span()=> #field_name });
-      field_values.push(quote_spanned! {ident.span()=>
-        &::tracing::debug(&#ident) as &dyn ::tracing::Value
+      field_tokens.push(quote_spanned! {ident.span()=>
+        ::tracing::Field::new(
+          #field_name,
+          &::tracing::debug(&#ident),
+        )
       });
     }
   }
@@ -250,21 +251,26 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
   for field in &args.fields {
     let field_name = LitStr::new(&field.name, field.span);
     let value = &field.value;
-    field_names.push(quote_spanned! {field.span=> #field_name });
-    field_values.push(match field.kind {
+    field_tokens.push(match field.kind {
       FieldKind::Plain => quote_spanned! {field.span=>
-        &#value as &dyn ::tracing::Value
+        ::tracing::Field::new(#field_name, &#value)
       },
       FieldKind::Debug => quote_spanned! {field.span=>
-        &::tracing::debug(&#value) as &dyn ::tracing::Value
+        ::tracing::Field::new(
+          #field_name,
+          &::tracing::debug(&#value),
+        )
       },
       FieldKind::Display => quote_spanned! {field.span=>
-        &::tracing::display(&#value) as &dyn ::tracing::Value
+        ::tracing::Field::new(
+          #field_name,
+          &::tracing::display(&#value),
+        )
       },
     });
   }
 
-  let field_count = field_names.len();
+  let field_count = field_tokens.len();
   let span_expr = quote! {{
     if ::tracing::__private::active(#level) {
       let __rspack_tracing_name: &'static str = #name;
@@ -276,7 +282,7 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
         && #field_count <= 0xff
         && line!() <= 0xffff
       {
-        // SAFETY: the pointers come from `&str` values and the fields value
+        // SAFETY: the pointers come from `&str` values and the field array
         // that live for the duration of this call; the lengths are checked
         // above and encoded in the packed word.
         unsafe {
@@ -284,10 +290,7 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
             __rspack_tracing_name.as_ptr(),
             __rspack_tracing_target.as_ptr(),
             __rspack_tracing_file.as_ptr(),
-            &::tracing::__private::StaticFields::new(
-              &[#(#field_names),*],
-              &[#(#field_values),*],
-            ) as *const _,
+            (&[ #(#field_tokens),* ]).as_ptr(),
             (::tracing::__private::level_to_u8(#level) as u64)
               | (__rspack_tracing_name.len() as u64) << 8
               | (__rspack_tracing_target.len() as u64) << 16
@@ -304,13 +307,7 @@ fn expand_inner(args: Args, mut input: ItemFn) -> syn::Result<TokenStream> {
           #level,
           __rspack_tracing_file,
           line!(),
-          &mut |visitor| {
-            ::tracing::__private::StaticFields::new(
-              &[#(#field_names),*],
-              &[#(#field_values),*],
-            )
-            .record(visitor)
-          },
+          &[ #(#field_tokens),* ],
           ::core::option::Option::None,
         )
       }

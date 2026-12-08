@@ -29,7 +29,7 @@ mod time;
 mod tracer;
 
 pub use event::Event;
-pub use field::{Fields, StaticFields, debug, display};
+pub use field::{Field, Value, Visit, debug, display};
 pub use filter::{Filter, ParseError};
 pub use level::{Level, LevelFilter, STATIC_MAX_LEVEL};
 pub use metadata::Metadata;
@@ -38,12 +38,11 @@ pub use span::{Entered, Instrument, Instrumented, Span, SpanId};
 pub use stdout::StdoutTracer;
 pub use subscriber::{Subscriber, disable, init, install_bridge};
 pub use tracer::{TraceEvent, Tracer};
-pub use tracing::field::{Field, Value, Visit};
 
 #[doc(hidden)]
 pub mod __private {
   pub use crate::{
-    field::{StaticFields, debug, display},
+    field::{debug, display},
     level::level_to_u8,
     span::lazy_span,
     subscriber::{active, dispatch_event, dispatch_event_packed, new_span, new_span_packed},

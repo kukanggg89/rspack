@@ -65,21 +65,21 @@ macro_rules! __rspack_tracing_event {
         && __rspack_tracing_fields_len <= 0xff
         && line!() <= 0xffff
       {
-        // SAFETY: the pointers come from `&str` values and the fields value
+        // SAFETY: the pointers come from `&str` values and the field array
         // that live for the duration of this call; the lengths are checked
         // above and encoded in the packed word.
         unsafe {
           $crate::__private::dispatch_event_packed(
             __rspack_tracing_name.as_ptr(),
-            __rspack_tracing_target.as_ptr(),
-            __rspack_tracing_file.as_ptr(),
-            &$crate::__rspack_tracing_fields!($($rest)*) as *const _,
-            ($crate::__private::level_to_u8($lvl) as u64)
-              | (__rspack_tracing_name.len() as u64) << 8
-              | (__rspack_tracing_target.len() as u64) << 16
-              | (__rspack_tracing_file.len() as u64) << 28
-              | (__rspack_tracing_fields_len as u64) << 40
-              | (line!() as u64) << 48,
+          __rspack_tracing_target.as_ptr(),
+          __rspack_tracing_file.as_ptr(),
+          $crate::__rspack_tracing_fields!($($rest)*).as_ptr(),
+          ($crate::__private::level_to_u8($lvl) as u64)
+            | (__rspack_tracing_name.len() as u64) << 8
+            | (__rspack_tracing_target.len() as u64) << 16
+            | (__rspack_tracing_file.len() as u64) << 28
+            | (__rspack_tracing_fields_len as u64) << 40
+            | (line!() as u64) << 48,
             ::core::option::Option::None,
           );
         }
@@ -90,7 +90,7 @@ macro_rules! __rspack_tracing_event {
           $lvl,
           __rspack_tracing_file,
           line!(),
-          &mut |visitor| $crate::__rspack_tracing_fields!($($rest)*).record(visitor),
+          $crate::__rspack_tracing_fields!($($rest)*),
           ::core::option::Option::None,
         );
       }
@@ -215,7 +215,7 @@ macro_rules! __rspack_tracing_span {
         && __rspack_tracing_fields_len <= 0xff
         && line!() <= 0xffff
       {
-        // SAFETY: the pointers come from `&str` values and the fields value
+        // SAFETY: the pointers come from `&str` values and the field array
         // that live for the duration of this call; the lengths are checked
         // above and encoded in the packed word.
         unsafe {
@@ -223,7 +223,7 @@ macro_rules! __rspack_tracing_span {
             __rspack_tracing_name.as_ptr(),
             __rspack_tracing_target.as_ptr(),
             __rspack_tracing_file.as_ptr(),
-            &$crate::__rspack_tracing_fields!($($fields)*) as *const _,
+            $crate::__rspack_tracing_fields!($($fields)*).as_ptr(),
             ($crate::__private::level_to_u8($lvl) as u64)
               | (__rspack_tracing_name.len() as u64) << 8
               | (__rspack_tracing_target.len() as u64) << 16
@@ -240,7 +240,7 @@ macro_rules! __rspack_tracing_span {
           $lvl,
           __rspack_tracing_file,
           line!(),
-          &mut |visitor| $crate::__rspack_tracing_fields!($($fields)*).record(visitor),
+          $crate::__rspack_tracing_fields!($($fields)*),
           ::core::option::Option::None,
         )
       }
@@ -279,96 +279,51 @@ macro_rules! __rspack_tracing_field_count {
 #[macro_export]
 macro_rules! __rspack_tracing_fields {
   () => {
-    $crate::__private::StaticFields::new(&[], &[])
+    &[]
   };
-  (@ [ $($names:expr),* $(,)? ] [ $($values:expr),* $(,)? ]) => {
-    $crate::__private::StaticFields::new(&[$($names),*], &[$($values),*])
+  (@ [ $($out:expr),* $(,)? ]) => {
+    &[ $($out),* ]
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = ?$val:expr, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$crate::debug(&$val) as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = ?$val:expr, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$crate::debug(&$val)) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = ?$val:expr) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$crate::debug(&$val) as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = ?$val:expr) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$crate::debug(&$val)) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = %$val:expr, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$crate::display(&$val) as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = %$val:expr, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$crate::display(&$val)) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = %$val:expr) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$crate::display(&$val) as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = %$val:expr) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$crate::display(&$val)) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = $val:expr, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$val as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = $val:expr, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$val) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($k:ident).+ = $val:expr) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($($k).+), ]
-        [ $($values,)* &$val as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] $($k:ident).+ = $val:expr) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($($k).+), &$val) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] ?$k:ident, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$crate::debug(&$k) as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] ?$k:ident, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$crate::debug(&$k)) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] ?$k:ident) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$crate::debug(&$k) as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] ?$k:ident) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$crate::debug(&$k)) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] %$k:ident, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$crate::display(&$k) as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] %$k:ident, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$crate::display(&$k)) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] %$k:ident) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$crate::display(&$k) as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] %$k:ident) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$crate::display(&$k)) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $k:ident, $($rest:tt)*) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$k as &dyn $crate::Value, ]
-        $($rest)*
-    )
+  (@ [ $($out:expr),* $(,)? ] $k:ident, $($rest:tt)*) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$k) ] $($rest)*)
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $k:ident) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* stringify!($k), ]
-        [ $($values,)* &$k as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] $k:ident) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new(stringify!($k), &$k) ])
   };
-  (@ [ $($names:expr,)* ] [ $($values:expr,)* ] $($msg:tt)+) => {
-    $crate::__rspack_tracing_fields!(
-      @ [ $($names,)* "message", ]
-        [ $($values,)* &$crate::display(format_args!($($msg)+)) as &dyn $crate::Value, ]
-    )
+  (@ [ $($out:expr),* $(,)? ] $($msg:tt)+) => {
+    $crate::__rspack_tracing_fields!(@ [ $($out,)* $crate::Field::new("message", &$crate::display(format_args!($($msg)+))) ])
   };
   ($($fields:tt)+) => {
-    $crate::__rspack_tracing_fields!(@ [] [] $($fields)+)
+    $crate::__rspack_tracing_fields!(@ [] $($fields)+)
   };
 }

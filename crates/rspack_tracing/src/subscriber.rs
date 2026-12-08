@@ -3,11 +3,10 @@ use std::sync::{
   atomic::{AtomicBool, Ordering},
 };
 
-use tracing::field::Visit;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
-  Event, Fields, Level, Metadata, STATIC_MAX_LEVEL, Span, SpanId, StaticFields,
+  Event, Field, Filter, Level, Metadata, STATIC_MAX_LEVEL, Span, SpanId,
   level::{LevelFilter, level_from_u8},
   span::{self, next_span_id},
 };
@@ -16,7 +15,7 @@ use crate::{
 pub trait Subscriber: Send + Sync + 'static {
   /// Called for every enabled event. `parent` is the span entered on the
   /// dispatching thread, if any.
-  fn event(&self, event: &mut Event<'_, '_>, parent: Option<SpanId>);
+  fn event(&self, event: &Event<'_>, parent: Option<SpanId>);
 
   /// Called when a span is created. The subscriber owns any state associated
   /// with `id` until [`Subscriber::close`] is called.
@@ -24,7 +23,7 @@ pub trait Subscriber: Send + Sync + 'static {
     &self,
     id: SpanId,
     metadata: &Metadata<'static>,
-    fields: &mut Fields<'_>,
+    fields: &[Field<'_>],
     parent: Option<SpanId>,
   );
 
@@ -37,7 +36,7 @@ pub trait Subscriber: Send + Sync + 'static {
 }
 
 static SUBSCRIBER: OnceLock<Box<dyn Subscriber>> = OnceLock::new();
-static FILTER: OnceLock<crate::Filter> = OnceLock::new();
+static FILTER: OnceLock<Filter> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static BRIDGE: Once = Once::new();
 
@@ -45,7 +44,7 @@ static BRIDGE: Once = Once::new();
 ///
 /// The first call wins; later calls are ignored. Calling it again after
 /// [`disable`] re-enables dispatch with the previously installed filter.
-pub fn init(subscriber: Box<dyn Subscriber>, filter: crate::Filter) {
+pub fn init(subscriber: Box<dyn Subscriber>, filter: Filter) {
   let _ = SUBSCRIBER.set(subscriber);
   let _ = FILTER.set(filter);
   ACTIVE.store(true, Ordering::Release);
@@ -95,7 +94,7 @@ fn subscriber() -> Option<&'static dyn Subscriber> {
 pub(crate) fn max_level_hint() -> LevelFilter {
   FILTER
     .get()
-    .map_or(LevelFilter::OFF, crate::Filter::max_level_filter)
+    .map_or(LevelFilter::OFF, Filter::max_level_filter)
 }
 
 /// Dispatches an event from packed string lengths, level, and line.
@@ -107,15 +106,14 @@ pub(crate) fn max_level_hint() -> LevelFilter {
 ///
 /// `name_ptr`, `target_ptr`, and `file_ptr` must point to valid UTF-8 for the
 /// lengths encoded in `packed`, and the strings must live for the duration of
-/// the call. `fields` must point to a valid [`StaticFields`] value that lives
-/// for the duration of the call, and `packed` must have been produced by the
-/// macro.
+/// the call. `fields_ptr` must point to `fields.len` valid [`Field`] values,
+/// and `packed` must have been produced by the macro.
 #[doc(hidden)]
 pub unsafe fn dispatch_event_packed<'a>(
   name_ptr: *const u8,
   target_ptr: *const u8,
   file_ptr: *const u8,
-  fields: *const StaticFields<'a>,
+  fields_ptr: *const Field<'a>,
   packed: u64,
   parent: Option<SpanId>,
 ) {
@@ -130,19 +128,18 @@ pub unsafe fn dispatch_event_packed<'a>(
   }
   let name_len = ((packed >> 8) & 0xff) as usize;
   let file_len = ((packed >> 28) & 0xfff) as usize;
+  let fields_len = ((packed >> 40) & 0xff) as usize;
   let line = ((packed >> 48) & 0xffff) as u32;
   // SAFETY: same as above.
   let name =
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(name_ptr, name_len)) };
   let file =
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(file_ptr, file_len)) };
-  let fields = unsafe { &*fields };
+  let fields = unsafe { std::slice::from_raw_parts(fields_ptr, fields_len) };
   if let Some(subscriber) = subscriber() {
     let metadata = Metadata::new(name, target, level, file, line);
     let parent = parent.or_else(span::current_span_id);
-    let mut fields_fn = |visitor: &mut dyn Visit| fields.record(visitor);
-    let mut event = Event::new(&metadata, &mut fields_fn);
-    subscriber.event(&mut event, parent);
+    subscriber.event(&Event::new(&metadata, fields), parent);
   }
 }
 
@@ -152,15 +149,14 @@ pub unsafe fn dispatch_event_packed<'a>(
 ///
 /// `name_ptr`, `target_ptr`, and `file_ptr` must point to valid UTF-8 for the
 /// lengths encoded in `packed`, and the strings must be `'static` because the
-/// span stores them in its metadata. `fields` must point to a valid
-/// [`StaticFields`] value that lives for the duration of the call, and
-/// `packed` must have been produced by the macro.
+/// span stores them in its metadata. `fields_ptr` must point to `fields.len`
+/// valid [`Field`] values, and `packed` must have been produced by the macro.
 #[doc(hidden)]
 pub unsafe fn new_span_packed<'a>(
   name_ptr: *const u8,
   target_ptr: *const u8,
   file_ptr: *const u8,
-  fields: *const StaticFields<'a>,
+  fields_ptr: *const Field<'a>,
   packed: u64,
   parent: Option<SpanId>,
 ) -> Span {
@@ -175,15 +171,16 @@ pub unsafe fn new_span_packed<'a>(
   }
   let name_len = ((packed >> 8) & 0xff) as usize;
   let file_len = ((packed >> 28) & 0xfff) as usize;
+  let fields_len = ((packed >> 40) & 0xff) as usize;
   let line = ((packed >> 48) & 0xffff) as u32;
   // SAFETY: same as above.
   let name =
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(name_ptr, name_len)) };
   let file =
     unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(file_ptr, file_len)) };
-  let fields = unsafe { &*fields };
+  let fields = unsafe { std::slice::from_raw_parts(fields_ptr, fields_len) };
   let metadata = Metadata::new(name, target, level, file, line);
-  new_span_enabled(&metadata, &mut |visitor| fields.record(visitor), parent)
+  new_span_enabled(&metadata, fields, parent)
 }
 
 pub fn dispatch_event<'a>(
@@ -192,7 +189,7 @@ pub fn dispatch_event<'a>(
   level: Level,
   file: &'static str,
   line: u32,
-  fields: &mut Fields<'a>,
+  fields: &'a [Field<'a>],
   parent: Option<SpanId>,
 ) {
   if !active(level) || !filter_enabled(level, target) {
@@ -201,8 +198,7 @@ pub fn dispatch_event<'a>(
   if let Some(subscriber) = subscriber() {
     let metadata = Metadata::new(name, target, level, file, line);
     let parent = parent.or_else(span::current_span_id);
-    let mut event = Event::new(&metadata, fields);
-    subscriber.event(&mut event, parent);
+    subscriber.event(&Event::new(&metadata, fields), parent);
   }
 }
 
@@ -212,7 +208,7 @@ pub fn new_span(
   level: Level,
   file: &'static str,
   line: u32,
-  fields: &mut Fields<'_>,
+  fields: &[Field<'_>],
   parent: Option<SpanId>,
 ) -> Span {
   if !active(level) || !filter_enabled(level, target) {
@@ -224,7 +220,7 @@ pub fn new_span(
 
 pub(crate) fn new_span_from_metadata(
   metadata: &Metadata<'static>,
-  fields: &mut Fields<'_>,
+  fields: &[Field<'_>],
   parent: Option<SpanId>,
 ) -> Span {
   if !active(metadata.level()) || !filter_enabled(metadata.level(), metadata.target()) {
@@ -236,7 +232,7 @@ pub(crate) fn new_span_from_metadata(
 #[inline]
 fn new_span_enabled(
   metadata: &Metadata<'static>,
-  fields: &mut Fields<'_>,
+  fields: &[Field<'_>],
   parent: Option<SpanId>,
 ) -> Span {
   let Some(subscriber) = subscriber() else {

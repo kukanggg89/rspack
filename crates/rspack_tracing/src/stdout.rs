@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-  Event, Field, Fields, Level, Metadata, SpanId, Subscriber, TraceEvent, Tracer, Visit,
+  Event, Field, Level, Metadata, SpanId, Subscriber, TraceEvent, Tracer,
   json::{
     begin_field, push_bool_field, push_f64_field, push_i64_field, push_str_field, push_u64_field,
   },
@@ -140,33 +140,33 @@ enum StoredValue {
 #[derive(Default)]
 struct FieldsVisitor(Vec<(&'static str, StoredValue)>);
 
-impl Visit for FieldsVisitor {
-  fn record_str(&mut self, field: &Field, value: &str) {
-    self
-      .0
-      .push((field.name(), StoredValue::Str(value.to_owned())));
+impl crate::Visit for FieldsVisitor {
+  fn record_str(&mut self, field: &'static str, value: &str) {
+    self.0.push((field, StoredValue::Str(value.to_owned())));
   }
 
-  fn record_i64(&mut self, field: &Field, value: i64) {
-    self.0.push((field.name(), StoredValue::I64(value)));
+  fn record_i64(&mut self, field: &'static str, value: i64) {
+    self.0.push((field, StoredValue::I64(value)));
   }
 
-  fn record_u64(&mut self, field: &Field, value: u64) {
-    self.0.push((field.name(), StoredValue::U64(value)));
+  fn record_u64(&mut self, field: &'static str, value: u64) {
+    self.0.push((field, StoredValue::U64(value)));
   }
 
-  fn record_f64(&mut self, field: &Field, value: f64) {
-    self.0.push((field.name(), StoredValue::F64(value)));
+  fn record_f64(&mut self, field: &'static str, value: f64) {
+    self.0.push((field, StoredValue::F64(value)));
   }
 
-  fn record_bool(&mut self, field: &Field, value: bool) {
-    self.0.push((field.name(), StoredValue::Bool(value)));
+  fn record_bool(&mut self, field: &'static str, value: bool) {
+    self.0.push((field, StoredValue::Bool(value)));
   }
 
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-    self
-      .0
-      .push((field.name(), StoredValue::Str(format!("{value:?}"))));
+  fn record_debug(&mut self, field: &'static str, value: &dyn std::fmt::Debug) {
+    self.0.push((field, StoredValue::Str(format!("{value:?}"))));
+  }
+
+  fn record_display(&mut self, field: &'static str, value: std::fmt::Arguments<'_>) {
+    self.0.push((field, StoredValue::Str(value.to_string())));
   }
 }
 
@@ -175,34 +175,38 @@ struct JsonFields<'a> {
   first: &'a mut bool,
 }
 
-impl Visit for JsonFields<'_> {
-  fn record_str(&mut self, field: &Field, value: &str) {
-    push_str_field(self.out, self.first, field.name(), value);
+impl crate::Visit for JsonFields<'_> {
+  fn record_str(&mut self, field: &'static str, value: &str) {
+    push_str_field(self.out, self.first, field, value);
   }
 
-  fn record_i64(&mut self, field: &Field, value: i64) {
-    push_i64_field(self.out, self.first, field.name(), value);
+  fn record_i64(&mut self, field: &'static str, value: i64) {
+    push_i64_field(self.out, self.first, field, value);
   }
 
-  fn record_u64(&mut self, field: &Field, value: u64) {
-    push_u64_field(self.out, self.first, field.name(), value);
+  fn record_u64(&mut self, field: &'static str, value: u64) {
+    push_u64_field(self.out, self.first, field, value);
   }
 
-  fn record_f64(&mut self, field: &Field, value: f64) {
-    push_f64_field(self.out, self.first, field.name(), value);
+  fn record_f64(&mut self, field: &'static str, value: f64) {
+    push_f64_field(self.out, self.first, field, value);
   }
 
-  fn record_bool(&mut self, field: &Field, value: bool) {
-    push_bool_field(self.out, self.first, field.name(), value);
+  fn record_bool(&mut self, field: &'static str, value: bool) {
+    push_bool_field(self.out, self.first, field, value);
   }
 
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-    push_str_field(self.out, self.first, field.name(), &format!("{value:?}"));
+  fn record_debug(&mut self, field: &'static str, value: &dyn std::fmt::Debug) {
+    push_str_field(self.out, self.first, field, &format!("{value:?}"));
+  }
+
+  fn record_display(&mut self, field: &'static str, value: std::fmt::Arguments<'_>) {
+    push_str_field(self.out, self.first, field, &value.to_string());
   }
 }
 
 impl Subscriber for StdoutSubscriber {
-  fn event(&self, event: &mut Event<'_, '_>, parent: Option<SpanId>) {
+  fn event(&self, event: &Event<'_>, parent: Option<SpanId>) {
     let metadata = event.metadata();
 
     let mut out = String::with_capacity(256);
@@ -258,11 +262,13 @@ impl Subscriber for StdoutSubscriber {
     &self,
     id: SpanId,
     metadata: &Metadata<'static>,
-    fields: &mut Fields<'_>,
+    fields: &[Field<'_>],
     parent: Option<SpanId>,
   ) {
     let mut visitor = FieldsVisitor::default();
-    fields(&mut visitor);
+    for field in fields {
+      field.record(&mut visitor);
+    }
     let state = SpanState {
       name: metadata.name(),
       target: metadata.target(),

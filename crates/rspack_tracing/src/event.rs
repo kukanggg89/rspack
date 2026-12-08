@@ -1,23 +1,27 @@
-use tracing::field::Visit;
-
-use crate::{Fields, Metadata};
+use crate::{Field, Metadata, Visit};
 
 /// An event dispatched to the active [`Subscriber`](crate::Subscriber).
-pub struct Event<'m, 'f> {
-  metadata: &'m Metadata<'static>,
-  fields: &'f mut Fields<'f>,
+pub struct Event<'a> {
+  metadata: &'a Metadata<'static>,
+  fields: &'a [Field<'a>],
 }
 
-impl<'m, 'f> Event<'m, 'f> {
-  pub(crate) fn new(metadata: &'m Metadata<'static>, fields: &'f mut Fields<'f>) -> Self {
+impl<'a> Event<'a> {
+  pub(crate) fn new(metadata: &'a Metadata<'static>, fields: &'a [Field<'a>]) -> Self {
     Self { metadata, fields }
   }
 
-  pub fn metadata(&self) -> &'m Metadata<'static> {
+  pub fn metadata(&self) -> &'a Metadata<'static> {
     self.metadata
   }
 
-  pub fn record(&mut self, visitor: &mut dyn Visit) {
-    (self.fields)(visitor);
+  pub fn fields(&self) -> &'a [Field<'a>] {
+    self.fields
+  }
+
+  pub fn record(&self, visitor: &mut dyn Visit) {
+    for field in self.fields {
+      field.record(visitor);
+    }
   }
 }
