@@ -1,5 +1,7 @@
 use std::{
   collections::{VecDeque, hash_map::Entry},
+  hash::{Hash, Hasher},
+  ops::Deref,
   sync::{Arc, OnceLock},
 };
 
@@ -19,7 +21,6 @@ use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::{fx_hash::FxDashMap, queue::Queue};
 use rustc_hash::FxHashMap as HashMap;
-use smallvec::SmallVec;
 
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
 type ProcessBlockTask = (ModuleOrAsyncDependenciesBlock, SharedRuntimeSpec, bool);
@@ -31,8 +32,28 @@ type NestedTask = (
   ExportsInfo,
   Vec<ReferencedExport>,
 );
-type UsedNamespaces =
-  OnceLock<FxDashMap<(ExportsInfo, Option<SmallVec<[&'static str; 1]>>), usize>>;
+type UsedNamespaces = OnceLock<FxDashMap<(ExportsInfo, NamespaceRuntime), usize>>;
+
+struct NamespaceRuntime(SharedRuntimeSpec);
+
+impl PartialEq for NamespaceRuntime {
+  fn eq(&self, other: &Self) -> bool {
+    match (self.0.as_deref(), other.0.as_deref()) {
+      (Some(left), Some(right)) => std::ptr::eq(left, right) || left.deref() == right.deref(),
+      (None, None) => true,
+      _ => false,
+    }
+  }
+}
+
+impl Eq for NamespaceRuntime {}
+
+impl Hash for NamespaceRuntime {
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    // The precomputed key can be shared by different sets of runtime names.
+    self.0.hash(state);
+  }
+}
 
 struct ModuleTasks {
   blocks: Vec<ProcessBlockTask>,
@@ -469,7 +490,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         if used_exports.is_empty() {
           if mark_namespace_used(
             mgm_exports_info.as_data_mut(self.exports_info_artifact),
-            runtime.as_deref(),
+            &runtime,
             used_namespaces,
           ) {
             queue.push((
@@ -808,7 +829,7 @@ fn process_referenced_module_without_nested(
       let ns_access = used_export_info.ns_access();
       let used_exports = used_export_info.name;
       if used_exports.is_empty() {
-        if mark_namespace_used(exports_info, runtime.as_deref(), used_namespaces) {
+        if mark_namespace_used(exports_info, &runtime, used_namespaces) {
           queue.push((
             ModuleOrAsyncDependenciesBlock::Module(module_id),
             runtime.clone(),
@@ -866,7 +887,7 @@ fn process_referenced_module_without_nested(
 
 fn mark_namespace_used(
   exports_info: &mut ExportsInfoData,
-  runtime: Option<&RuntimeSpec>,
+  runtime: &SharedRuntimeSpec,
   used_namespaces: Option<&UsedNamespaces>,
 ) -> bool {
   if let Some(used_namespaces) = used_namespaces
@@ -874,26 +895,18 @@ fn mark_namespace_used(
       exports_info.other_exports_info().provided(),
       Some(ExportProvided::NotProvided)
     )
-    && !runtime.is_some_and(|runtime| runtime.is_empty())
+    && !runtime.as_ref().is_some_and(|runtime| runtime.is_empty())
   {
-    // Use the actual members here because the compact runtime key joins names.
-    let runtime = runtime.map(|runtime| {
-      let mut members = runtime
-        .iter()
-        .map(|member| member.as_str())
-        .collect::<SmallVec<[_; 1]>>();
-      members.sort_unstable();
-      members
-    });
     // Named references can add exports between two namespace marks.
     let export_count = exports_info.exports().len();
+    let key = (exports_info.id(), NamespaceRuntime(runtime.clone()));
     if used_namespaces
       .get_or_init(FxDashMap::default)
-      .insert((exports_info.id(), runtime), export_count)
+      .insert(key, export_count)
       == Some(export_count)
     {
       return false;
     }
   }
-  exports_info.set_used_in_unknown_way(runtime)
+  exports_info.set_used_in_unknown_way(runtime.as_deref())
 }
