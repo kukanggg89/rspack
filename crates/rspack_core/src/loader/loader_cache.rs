@@ -139,7 +139,7 @@ async fn loader_cache_etag(
       .await
       .ok()?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "rule_loader_options" => loader.options_cache_key(),
+      "cache_version" => loader.cache_version(),
       "loader_version" => loader.loader().cache_version().unwrap_or(rspack_workspace::rspack_pkg_version!()),
       "has_loader_build_dependencies" => loader_build_dependencies_hash.is_some(),
       "loader_build_dependencies_hash" => loader_build_dependencies_hash,
