@@ -35,12 +35,82 @@ use crate::{
   build_module_graph::module_executor::execute::ExecuteResult, task_loop::run_task_loop,
 };
 
+#[derive(Debug, Default)]
+struct ModuleExecutorState {
+  module_assets: IdentifierDashMap<HashMap<String, CompilationAsset>>,
+  code_generated_modules: IdentifierDashSet,
+  executed_runtime_modules: IdentifierDashMap<ExecutedRuntimeModule>,
+}
+
+impl ModuleExecutorState {
+  #[allow(clippy::too_many_arguments)]
+  async fn import_module(
+    &self,
+    event_sender: &UnboundedSender<Event>,
+    request: String,
+    layer: Option<String>,
+    public_path: Option<PublicPath>,
+    base_uri: Option<String>,
+    origin_module_context: Option<Context>,
+    origin_module_identifier: Identifier,
+  ) -> Result<ExecuteModuleResult> {
+    let stopped = || rspack_error::error!("Module executor stopped before importModule completed");
+
+    let meta = ImportModuleMeta {
+      origin_module_identifier,
+      request,
+      layer,
+    };
+    let (tx, rx) = oneshot::channel();
+    if event_sender
+      .send(Event::ImportModule(EntryTask {
+        meta: meta.clone(),
+        origin_module_context,
+        execute_task: ExecuteTask {
+          meta,
+          public_path,
+          base_uri,
+          result_sender: tx,
+        },
+      }))
+      .is_err()
+    {
+      return Err(stopped());
+    }
+    let result = rx.await.map_err(|_| stopped())?;
+    let ExecuteResult {
+      execute_result,
+      assets,
+      code_generated_modules: new_code_generated_modules,
+      executed_runtime_modules: new_executed_runtime_modules,
+    } = result?;
+
+    if execute_result.errors.is_empty() && !assets.is_empty() {
+      self
+        .module_assets
+        .entry(origin_module_identifier)
+        .or_default()
+        .extend(assets);
+    }
+
+    for id in new_code_generated_modules {
+      self.code_generated_modules.insert(id);
+    }
+
+    for runtime_module in new_executed_runtime_modules {
+      self
+        .executed_runtime_modules
+        .insert(runtime_module.identifier, runtime_module);
+    }
+
+    Ok(execute_result)
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleExecutorHandle {
   event_sender: UnboundedSender<Event>,
-  module_assets: Arc<IdentifierDashMap<HashMap<String, CompilationAsset>>>,
-  code_generated_modules: Arc<IdentifierDashSet>,
-  executed_runtime_modules: Arc<IdentifierDashMap<ExecutedRuntimeModule>>,
+  state: Arc<ModuleExecutorState>,
   compiler_context: Arc<CompilerContext>,
 }
 
@@ -59,19 +129,18 @@ impl ModuleExecutorHandle {
     origin_module_context: Option<Context>,
     origin_module_identifier: Identifier,
   ) -> Result<ExecuteModuleResult> {
-    import_module_with_parts(
-      &self.event_sender,
-      &self.module_assets,
-      &self.code_generated_modules,
-      &self.executed_runtime_modules,
-      request,
-      layer,
-      public_path,
-      base_uri,
-      origin_module_context,
-      origin_module_identifier,
-    )
-    .await
+    self
+      .state
+      .import_module(
+        &self.event_sender,
+        request,
+        layer,
+        public_path,
+        base_uri,
+        origin_module_context,
+        origin_module_identifier,
+      )
+      .await
   }
 }
 
@@ -87,9 +156,7 @@ pub struct ModuleExecutor {
   // temporary data, used by hook_after_finish_modules
   event_sender: Option<UnboundedSender<Event>>,
   stop_receiver: Option<oneshot::Receiver<(ExecutorTaskContext, Result<()>)>>,
-  module_assets: Arc<IdentifierDashMap<HashMap<String, CompilationAsset>>>,
-  code_generated_modules: Arc<IdentifierDashSet>,
-  pub executed_runtime_modules: Arc<IdentifierDashMap<ExecutedRuntimeModule>>,
+  state: Arc<ModuleExecutorState>,
 }
 
 impl Default for ModuleExecutor {
@@ -102,9 +169,7 @@ impl Default for ModuleExecutor {
       executed_entry_deps: Default::default(),
       event_sender: Default::default(),
       stop_receiver: Default::default(),
-      module_assets: Default::default(),
-      code_generated_modules: Default::default(),
-      executed_runtime_modules: Default::default(),
+      state: Default::default(),
     }
   }
 }
@@ -143,15 +208,17 @@ impl ModuleExecutor {
     Ok(())
   }
 
+  pub fn executed_runtime_modules(&self) -> &IdentifierDashMap<ExecutedRuntimeModule> {
+    &self.state.executed_runtime_modules
+  }
+
   pub fn handle(&self, compiler_context: Arc<CompilerContext>) -> Option<ModuleExecutorHandle> {
     self
       .event_sender
       .as_ref()
-      .map(|sender| ModuleExecutorHandle {
-        event_sender: sender.clone(),
-        module_assets: Arc::clone(&self.module_assets),
-        code_generated_modules: Arc::clone(&self.code_generated_modules),
-        executed_runtime_modules: Arc::clone(&self.executed_runtime_modules),
+      .map(|event_sender| ModuleExecutorHandle {
+        event_sender: event_sender.clone(),
+        state: Arc::clone(&self.state),
         compiler_context,
       })
   }
@@ -210,26 +277,15 @@ impl ModuleExecutor {
     self.clean_entries(compilation).await?;
 
     let mg = compilation.build_module_graph_artifact.get_module_graph();
-    let module_assets = std::mem::take(&mut self.module_assets);
-    match Arc::try_unwrap(module_assets) {
-      Ok(module_assets) => {
-        for (original_module_identifier, assets) in module_assets {
-          // recursive import module may not exist the module, just skip it
-          if let Some(module) = mg.module_by_identifier(&original_module_identifier) {
-            module.build_result().extend_build_assets(assets);
-          }
-        }
-      }
-      Err(module_assets) => {
-        for entry in module_assets.iter() {
-          if let Some(module) = mg.module_by_identifier(entry.key()) {
-            module
-              .build_result()
-              .extend_build_assets(entry.value().clone());
-          }
-        }
+    for mut entry in self.state.module_assets.iter_mut() {
+      // recursive import module may not exist the module, just skip it
+      if let Some(module) = mg.module_by_identifier(entry.key()) {
+        module
+          .build_result()
+          .extend_build_assets(std::mem::take(entry.value_mut()));
       }
     }
+    self.state.module_assets.clear();
 
     for (_, module) in self.make_artifact.get_module_graph().modules() {
       module.build_result().freeze_build_assets();
@@ -238,19 +294,10 @@ impl ModuleExecutor {
     let diagnostics = self.make_artifact.diagnostics();
     compilation.extend_diagnostics(diagnostics);
 
-    let code_generated_modules = std::mem::take(&mut self.code_generated_modules);
-    match Arc::try_unwrap(code_generated_modules) {
-      Ok(code_generated_modules) => {
-        for id in code_generated_modules {
-          compilation.code_generated_modules.insert(id);
-        }
-      }
-      Err(code_generated_modules) => {
-        for id in code_generated_modules.iter() {
-          compilation.code_generated_modules.insert(*id);
-        }
-      }
+    for id in self.state.code_generated_modules.iter() {
+      compilation.code_generated_modules.insert(*id);
     }
+    self.state.code_generated_modules.clear();
 
     Ok(())
   }
@@ -306,7 +353,7 @@ impl ModuleExecutor {
       true
     });
     for module in modules {
-      self.module_assets.remove(module);
+      self.state.module_assets.remove(module);
     }
     self.clean_entries(compilation).await?;
     self.start(compilation);
@@ -360,80 +407,17 @@ impl ModuleExecutor {
       ));
     };
 
-    import_module_with_parts(
-      sender,
-      &self.module_assets,
-      &self.code_generated_modules,
-      &self.executed_runtime_modules,
-      request,
-      layer,
-      public_path,
-      base_uri,
-      origin_module_context,
-      origin_module_identifier,
-    )
-    .await
-  }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn import_module_with_parts(
-  sender: &UnboundedSender<Event>,
-  module_assets: &IdentifierDashMap<HashMap<String, CompilationAsset>>,
-  code_generated_modules: &IdentifierDashSet,
-  executed_runtime_modules: &IdentifierDashMap<ExecutedRuntimeModule>,
-  request: String,
-  layer: Option<String>,
-  public_path: Option<PublicPath>,
-  base_uri: Option<String>,
-  origin_module_context: Option<Context>,
-  origin_module_identifier: Identifier,
-) -> Result<ExecuteModuleResult> {
-  let stopped = || rspack_error::error!("Module executor stopped before importModule completed");
-
-  let meta = ImportModuleMeta {
-    origin_module_identifier,
-    request,
-    layer,
-  };
-  let (tx, rx) = oneshot::channel();
-  if sender
-    .send(Event::ImportModule(EntryTask {
-      meta: meta.clone(),
-      origin_module_context,
-      execute_task: ExecuteTask {
-        meta,
+    self
+      .state
+      .import_module(
+        sender,
+        request,
+        layer,
         public_path,
         base_uri,
-        result_sender: tx,
-      },
-    }))
-    .is_err()
-  {
-    return Err(stopped());
+        origin_module_context,
+        origin_module_identifier,
+      )
+      .await
   }
-  let result = rx.await.map_err(|_| stopped())?;
-  let ExecuteResult {
-    execute_result,
-    assets,
-    code_generated_modules: new_code_generated_modules,
-    executed_runtime_modules: new_executed_runtime_modules,
-  } = result?;
-
-  if execute_result.errors.is_empty() && !assets.is_empty() {
-    module_assets
-      .entry(origin_module_identifier)
-      .or_default()
-      .extend(assets);
-  }
-
-  for id in new_code_generated_modules {
-    code_generated_modules.insert(id);
-  }
-
-  for runtime_module in new_executed_runtime_modules {
-    executed_runtime_modules.insert(runtime_module.identifier, runtime_module);
-  }
-
-  Ok(execute_result)
 }
